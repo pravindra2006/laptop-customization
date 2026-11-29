@@ -4,20 +4,19 @@ set -euo pipefail
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TS="$(date +%s)"
 
+CHECK_ONLY=false
 WITH_AUDIO=false
-WITH_HARDWARE=false
 
 for arg in "$@"; do
   case "$arg" in
-    --with-audio)    WITH_AUDIO=true ;;
-    --with-hardware) WITH_HARDWARE=true ;;
-    --all)           WITH_AUDIO=true; WITH_HARDWARE=true ;;
+    --check)      CHECK_ONLY=true ;;
+    --with-audio) WITH_AUDIO=true ;;
+    --all)        WITH_AUDIO=true ;;
     -h|--help)
-      echo "Usage: ./install.sh [--with-hardware] [--with-audio] [--all]"
-      echo "  (default)        Install Liquid Glass UI, Hyprland blur, bar plugins, and refresh-rate toggle"
-      echo "  --with-hardware  Also install ASUS fan, GPU mode, and keyboard backlight scripts to ~/.local/bin"
-      echo "  --with-audio     Also install PipeWire speaker DSP tuning and user systemd service"
-      echo "  --all            Install UI + hardware scripts + PipeWire audio tuning"
+      echo "Usage: ./install.sh [--check] [--with-audio] [--all]"
+      echo "  --check       Verify all system, Omarchy, Hyprland, and hardware assumptions without modifying files"
+      echo "  --with-audio  Also verify and install PipeWire speaker DSP tuning (ALC256)"
+      echo "  --all         Install everything after all assumptions pass"
       exit 0
       ;;
     *)
@@ -27,6 +26,153 @@ for arg in "$@"; do
   esac
 done
 
+PASSES=()
+FAILURES=()
+
+pass() { PASSES+=("$1"); }
+fail() { FAILURES+=("$1"); }
+
+check_assumptions() {
+  local sys_vendor="" product_name="" product_family=""
+  [[ -r /sys/class/dmi/id/sys_vendor ]] && sys_vendor="$(tr -d '\0\n' < /sys/class/dmi/id/sys_vendor)"
+  [[ -r /sys/class/dmi/id/product_name ]] && product_name="$(tr -d '\0\n' < /sys/class/dmi/id/product_name)"
+  [[ -r /sys/class/dmi/id/product_family ]] && product_family="$(tr -d '\0\n' < /sys/class/dmi/id/product_family)"
+
+  # 1. Exact Laptop Hardware (ASUS TUF Gaming A15 FA506NCG)
+  if [[ "$sys_vendor" == *"ASUSTeK"* ]] && [[ "$product_name $product_family" == *"FA506NCG"* || "$product_name $product_family" == *"ASUS TUF Gaming A15"* ]]; then
+    pass "Hardware DMI: $sys_vendor / $product_name"
+  else
+    fail "Hardware DMI mismatch: expected ASUSTeK ASUS TUF Gaming A15 (FA506NCG), found '${sys_vendor:-unknown}' / '${product_name:-unknown}'"
+  fi
+
+  # 2. Omarchy OS & Version (4.5.x)
+  if command -v omarchy >/dev/null 2>&1 && command -v omarchy-shell >/dev/null 2>&1 && [[ -f /usr/share/omarchy/shell/shell.qml ]]; then
+    local omarchy_ver=""
+    omarchy_ver="$(omarchy version 2>/dev/null | head -n1 | tr -d '[:space:]' || true)"
+    if [[ "$omarchy_ver" =~ ^4\.5\. ]]; then
+      pass "Omarchy version: $omarchy_ver"
+    else
+      fail "Omarchy version mismatch: expected 4.5.x, found '${omarchy_ver:-unknown}'"
+    fi
+  else
+    fail "Omarchy installation missing: requires 'omarchy', 'omarchy-shell', and /usr/share/omarchy/shell/shell.qml"
+  fi
+
+  # 3. Hyprland Version (0.56.x), Active Session & Lua Config
+  if command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    local hypr_ver=""
+    hypr_ver="$(hyprctl version -j 2>/dev/null | jq -r '.version // empty' || true)"
+    if [[ -z "$hypr_ver" ]]; then
+      hypr_ver="$(hyprctl version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | head -n1 || true)"
+    fi
+    if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && [[ "$hypr_ver" =~ ^0\.56\. ]]; then
+      pass "Hyprland active session: $hypr_ver"
+    else
+      fail "Hyprland mismatch: expected active Hyprland 0.56.x session, found '${hypr_ver:-inactive}'"
+    fi
+  else
+    fail "Missing 'hyprctl' or 'jq'"
+  fi
+
+  if [[ -f "$HOME/.config/hypr/hyprland.lua" ]] && grep -q 'hypr\.looknfeel' "$HOME/.config/hypr/hyprland.lua"; then
+    pass "Hyprland Lua entrypoint: ~/.config/hypr/hyprland.lua loads hypr.looknfeel"
+  else
+    fail "Hyprland config mismatch: ~/.config/hypr/hyprland.lua must exist and require(\"hypr.looknfeel\")"
+  fi
+
+  # 4. Internal Display (eDP-1 1920x1080)
+  if command -v hyprctl >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    local edp_info=""
+    edp_info="$(hyprctl monitors -j 2>/dev/null | jq -r '.[] | select(.name == "eDP-1") | "\(.width)x\(.height)"' || true)"
+    if [[ "$edp_info" == "1920x1080" ]]; then
+      pass "Display output: eDP-1 (1920x1080)"
+    else
+      fail "Display mismatch: expected eDP-1 at 1920x1080, found '${edp_info:-missing}'"
+    fi
+  fi
+
+  # 5. Required CLI Tools
+  local missing_cmds=()
+  for cmd in wpctl brightnessctl powerprofilesctl supergfxctl; do
+    if ! command -v "$cmd" >/dev/null 2>&1; then
+      missing_cmds+=("$cmd")
+    fi
+  done
+  if [[ ${#missing_cmds[@]} -eq 0 ]]; then
+    pass "Required utilities: wpctl, brightnessctl, powerprofilesctl, supergfxctl"
+  else
+    fail "Missing required utilities: ${missing_cmds[*]}"
+  fi
+
+  # 6. ASUS Hardware Kernel Interfaces (Fan Curve & Keyboard Backlight)
+  local has_asus_hwmon=false has_custom_curve=false
+  for h in /sys/class/hwmon/hwmon*; do
+    [[ -r "$h/name" ]] || continue
+    case "$(cat "$h/name" 2>/dev/null)" in
+      asus) has_asus_hwmon=true ;;
+      asus_custom_fan_curve) has_custom_curve=true ;;
+    esac
+  done
+  if [[ "$has_asus_hwmon" == true && "$has_custom_curve" == true ]]; then
+    pass "Kernel fan interfaces: asus + asus_custom_fan_curve hwmon present"
+  else
+    fail "Kernel fan interface missing: expected hwmon 'asus' and 'asus_custom_fan_curve'"
+  fi
+
+  if [[ -d /sys/class/leds/asus::kbd_backlight ]]; then
+    pass "Keyboard backlight sysfs: /sys/class/leds/asus::kbd_backlight"
+  else
+    fail "Keyboard backlight sysfs missing: expected /sys/class/leds/asus::kbd_backlight"
+  fi
+
+  # 7. PipeWire ALC256 Sink Check (when --with-audio / --all)
+  if [[ "$WITH_AUDIO" == true ]]; then
+    if command -v pactl >/dev/null 2>&1 && pactl list sinks short 2>/dev/null | grep -q 'alsa_output\.pci-0000_05_00\.6\.analog-stereo'; then
+      pass "Audio hardware sink: alsa_output.pci-0000_05_00.6.analog-stereo (Realtek ALC256)"
+    else
+      fail "Audio sink mismatch: expected PipeWire sink 'alsa_output.pci-0000_05_00.6.analog-stereo'"
+    fi
+  fi
+}
+
+print_assumptions_summary() {
+  echo ""
+  echo "Required System & Hardware Assumptions:"
+  echo "  - Laptop:    ASUSTeK ASUS TUF Gaming A15 (FA506NCG)"
+  echo "  - OS/Shell:  Omarchy 4.5.x with /usr/share/omarchy/shell/shell.qml"
+  echo "  - WM/Config: Active Hyprland 0.56.x session + ~/.config/hypr/hyprland.lua requiring hypr.looknfeel"
+  echo "  - Display:   eDP-1 at 1920x1080 (60Hz/144Hz)"
+  echo "  - Hardware:  hwmon 'asus' + 'asus_custom_fan_curve', /sys/class/leds/asus::kbd_backlight"
+  echo "  - Commands:  omarchy, omarchy-shell, hyprctl, jq, wpctl, brightnessctl, powerprofilesctl, supergfxctl"
+  if [[ "$WITH_AUDIO" == true ]]; then
+    echo "  - Audio:     PipeWire sink 'alsa_output.pci-0000_05_00.6.analog-stereo' (Realtek ALC256)"
+  fi
+}
+
+echo "Checking system assumptions..."
+check_assumptions
+
+for p in "${PASSES[@]}"; do
+  echo "  [PASS] $p"
+done
+
+if [[ ${#FAILURES[@]} -gt 0 ]]; then
+  echo ""
+  for f in "${FAILURES[@]}"; do
+    echo "  [FAIL] $f" >&2
+  done
+  print_assumptions_summary
+  echo ""
+  echo "Installation aborted: one or more required assumptions did not match. No files were modified." >&2
+  exit 1
+fi
+
+if [[ "$CHECK_ONLY" == true ]]; then
+  echo ""
+  echo "All assumptions matched. Ready to install."
+  exit 0
+fi
+
 backup_if_exists() {
   local target="$1"
   if [[ -f "$target" ]]; then
@@ -35,7 +181,8 @@ backup_if_exists() {
   fi
 }
 
-echo "Installing Omarchy Liquid Glass UI..."
+echo ""
+echo "All assumptions matched. Installing..."
 
 mkdir -p "$HOME/.config/omarchy/plugins" "$HOME/.config/hypr" "$HOME/.local/bin"
 
@@ -53,14 +200,9 @@ for plugin_dir in "$REPO_DIR"/omarchy/plugins/*/; do
   cp -r "$plugin_dir" "$HOME/.config/omarchy/plugins/$plugin_name"
 done
 
-install -m 0755 "$REPO_DIR/bin/waybar-refresh-rate" "$HOME/.local/bin/waybar-refresh-rate"
-
-if [[ "$WITH_HARDWARE" == true ]]; then
-  for script in omarchy-fan-control asus-fan-hardware-helper omarchy-gpu-toggle omarchy-keyboard-backlight; do
-    install -m 0755 "$REPO_DIR/bin/$script" "$HOME/.local/bin/$script"
-  done
-  echo "Installed hardware helper scripts to ~/.local/bin"
-fi
+for script in waybar-refresh-rate omarchy-fan-control asus-fan-hardware-helper omarchy-gpu-toggle omarchy-keyboard-backlight; do
+  install -m 0755 "$REPO_DIR/bin/$script" "$HOME/.local/bin/$script"
+done
 
 if [[ "$WITH_AUDIO" == true ]]; then
   mkdir -p "$HOME/.config/pipewire/omarchy-speaker-tuning.conf.d" "$HOME/.config/systemd/user"
@@ -72,12 +214,7 @@ if [[ "$WITH_AUDIO" == true ]]; then
   echo "Enabled PipeWire speaker tuning service"
 fi
 
-if command -v hyprctl >/dev/null 2>&1; then
-  hyprctl reload || true
-fi
+hyprctl reload
+omarchy restart shell
 
-if command -v omarchy >/dev/null 2>&1; then
-  omarchy restart shell || true
-fi
-
-echo "Done! Liquid Glass UI is active."
+echo "Done! Configuration installed and active."

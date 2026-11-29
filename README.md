@@ -1,30 +1,34 @@
 # Omarchy Liquid Glass UI
 
-Ready-to-use Liquid Glass theme, Hyprland blur configuration, and Omarchy shell plugins.
+## Assumptions
 
-## Quick Install
+`install.sh` verifies all of the following before modifying any file and aborts if any requirement does not match:
+
+| Requirement | Expected |
+|---|---|
+| Laptop Hardware | `ASUSTeK COMPUTER INC.` — `ASUS TUF Gaming A15` (`FA506NCG`) |
+| Omarchy | `4.5.x` (`omarchy`, `omarchy-shell`, `/usr/share/omarchy/shell/shell.qml`) |
+| Hyprland | Active `0.56.x` Wayland session with `~/.config/hypr/hyprland.lua` requiring `hypr.looknfeel` |
+| Display | `eDP-1` at `1920x1080` (`60Hz` / `144Hz`) |
+| Hardware Interfaces | `/sys/class/hwmon/*` (`asus`, `asus_custom_fan_curve`), `/sys/class/leds/asus::kbd_backlight` |
+| CLI Dependencies | `jq`, `wpctl`, `brightnessctl`, `powerprofilesctl`, `supergfxctl` |
+| Audio (`--with-audio`) | PipeWire sink `alsa_output.pci-0000_05_00.6.analog-stereo` (Realtek ALC256) |
+
+## Usage
 
 ```bash
 git clone https://github.com/pravindra2006/laptop-customization.git
 cd laptop-customization
 chmod +x install.sh
+
+# Dry-run assumption check (makes no changes)
+./install.sh --check
+
+# Install UI, Hyprland blur, bar plugins, and hardware scripts
 ./install.sh
+
+# Install everything including PipeWire ALC256 speaker tuning
+./install.sh --all
 ```
 
 Existing `~/.config/omarchy/shell.json`, `~/.config/omarchy/shell.toml`, and `~/.config/hypr/looknfeel.lua` files are automatically backed up with a timestamp before applying.
-
-### Optional Flags
-
-```bash
-./install.sh --with-hardware   # Also install ASUS fan, GPU mode, and keyboard RGB scripts
-./install.sh --with-audio      # Also install PipeWire speaker DSP tuning service
-./install.sh --all             # Install everything
-```
-
-## Included
-
-- `omarchy/shell.toml` & `omarchy/shell.json` — Glassy bar layout and `135deg` specular rim tokens
-- `omarchy/plugins/` — Liquid Glass UI kit, top-left CPU/RAM percentages, sliders (Audio, Brightness, Text Size), OSD, Power, Workspaces, and Hardware panel
-- `hypr/looknfeel.lua` — Hyprland rounded corners, blur vibrancy, layer rules, and spring animations
-- `bin/` — Display refresh rate toggle and optional hardware scripts
-- `pipewire/` & `systemd/user/` — Optional PipeWire speaker tuning config and user service
