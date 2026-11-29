@@ -1,0 +1,613 @@
+#!/usr/bin/env python3
+"""
+Omarchy Fan Speed & Thermal Optimizer (Enhanced ASUS TUF Gaming Edition)
+High-performance thermal regulation and fan management for ASUS TUF Gaming laptops.
+Provides MAXIMUM FAN SPEED — 120 SECONDS real hardware duty cycle control,
+dynamic hysteresis, and Ultra-Chill (<40°C Target) mode.
+"""
+
+import sys
+import os
+import glob
+import json
+import subprocess
+import time
+
+STATE_DIR = os.path.expanduser("~/.local/state/omarchy")
+STATE_FILE = os.path.join(STATE_DIR, "fan-control.json")
+SERVICE_NAME = "omarchy-fan-auto.service"
+HELPER_BIN = os.path.expanduser("~/.local/bin/asus-fan-hardware-helper")
+
+def ensure_state_dir():
+    os.makedirs(STATE_DIR, exist_ok=True)
+
+def load_state():
+    ensure_state_dir()
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE) as f:
+                return json.load(f)
+        except Exception:
+            pass
+    return {
+        "preferred_profile": "chill",
+        "boost_until": 0,
+        "pre_boost_profile": "chill",
+        "max_fan_active": False,
+        "max_fan_supported": True,
+        "max_fan_error": None
+    }
+
+def save_state(data):
+    ensure_state_dir()
+    try:
+        with open(STATE_FILE, "w") as f:
+            json.dump(data, f, indent=2)
+    except Exception:
+        pass
+
+def get_fan_speeds():
+    cpu_fan, gpu_fan = 0, 0
+    for h in glob.glob("/sys/class/hwmon/hwmon*"):
+        name_file = os.path.join(h, "name")
+        if os.path.exists(name_file):
+            try:
+                name = open(name_file).read().strip().lower()
+                if any(x in name for x in ["asus", "acpi_fan"]):
+                    f1 = os.path.join(h, "fan1_input")
+                    f2 = os.path.join(h, "fan2_input")
+                    lbl1 = os.path.join(h, "fan1_label")
+                    lbl2 = os.path.join(h, "fan2_label")
+
+                    l1 = open(lbl1).read().strip().lower() if os.path.exists(lbl1) else ""
+                    l2 = open(lbl2).read().strip().lower() if os.path.exists(lbl2) else ""
+
+                    if os.path.exists(f1) and cpu_fan == 0:
+                        rpm = int(open(f1).read().strip())
+                        if "gpu" in l1:
+                            gpu_fan = rpm
+                        else:
+                            cpu_fan = rpm
+
+                    if os.path.exists(f2) and gpu_fan == 0:
+                        rpm = int(open(f2).read().strip())
+                        if "cpu" in l2:
+                            cpu_fan = rpm
+                        else:
+                            gpu_fan = rpm
+            except Exception:
+                pass
+    return cpu_fan, gpu_fan
+
+def get_temperatures():
+    cpu_temp = 0
+    gpu_temp = 0
+
+    # CPU temp (k10temp Tctl)
+    for h in glob.glob("/sys/class/hwmon/hwmon*"):
+        try:
+            name_file = os.path.join(h, "name")
+            if not os.path.exists(name_file):
+                continue
+            name = open(name_file).read().strip().lower()
+            if name in ["k10temp", "coretemp", "zenpower"]:
+                for inp in glob.glob(os.path.join(h, "temp*_input")):
+                    lbl_file = inp.replace("_input", "_label")
+                    lbl = open(lbl_file).read().strip().lower() if os.path.exists(lbl_file) else ""
+                    val = int(open(inp).read().strip())
+                    if val > 0:
+                        t = round(val / 1000.0)
+                        if "tctl" in lbl or "package" in lbl:
+                            cpu_temp = t
+                            break
+                        elif cpu_temp == 0:
+                            cpu_temp = t
+            elif name == "amdgpu":
+                for inp in glob.glob(os.path.join(h, "temp*_input")):
+                    val = int(open(inp).read().strip())
+                    if val > 0:
+                        gpu_temp = round(val / 1000.0)
+                        break
+        except Exception:
+            pass
+
+    # Thermal zone fallback for CPU
+    if cpu_temp == 0:
+        for tz in glob.glob("/sys/class/thermal/thermal_zone*"):
+            try:
+                val = int(open(os.path.join(tz, "temp")).read().strip())
+                if val > 0:
+                    cpu_temp = round(val / 1000.0)
+                    break
+            except Exception:
+                pass
+
+    # Check dGPU if active
+    if os.path.exists("/sys/module/nvidia") and os.path.exists("/sys/bus/pci/devices/0000:01:00.0"):
+        try:
+            proc = subprocess.run(
+                ["timeout", "0.2", "nvidia-smi", "--query-gpu=temperature.gpu", "--format=csv,noheader,nounits"],
+                capture_output=True, text=True, check=False
+            )
+            if proc.returncode == 0 and proc.stdout.strip().isdigit():
+                nv_t = int(proc.stdout.strip())
+                if nv_t > 0:
+                    gpu_temp = max(gpu_temp, nv_t)
+        except Exception:
+            pass
+
+    return cpu_temp, gpu_temp
+
+def is_ac_connected():
+    for p in glob.glob("/sys/class/power_supply/*/online"):
+        try:
+            if open(p).read().strip() == "1":
+                return True
+        except Exception:
+            pass
+    try:
+        proc = subprocess.run(
+            ["busctl", "get-property", "org.freedesktop.UPower", "/org/freedesktop/UPower", "org.freedesktop.UPower", "OnBattery"],
+            capture_output=True, text=True, check=False
+        )
+        if "b true" in proc.stdout:
+            return False
+        elif "b false" in proc.stdout:
+            return True
+    except Exception:
+        pass
+    return False
+
+def get_platform_profile():
+    try:
+        proc = subprocess.run(["powerprofilesctl", "get"], capture_output=True, text=True, check=False)
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except Exception:
+        pass
+
+    if os.path.exists("/sys/firmware/acpi/platform_profile"):
+        try:
+            return open("/sys/firmware/acpi/platform_profile").read().strip()
+        except Exception:
+            pass
+
+    return "balanced"
+
+def get_throttle_policy():
+    path = "/sys/devices/platform/asus-nb-wmi/throttle_thermal_policy"
+    if os.path.exists(path):
+        try:
+            return int(open(path).read().strip())
+        except Exception:
+            pass
+    return 0
+
+def is_auto_service_active():
+    try:
+        proc = subprocess.run(
+            ["systemctl", "--user", "is-active", SERVICE_NAME],
+            capture_output=True, text=True, check=False
+        )
+        return proc.stdout.strip() == "active"
+    except Exception:
+        return False
+
+def notify(summary, body=""):
+    try:
+        subprocess.run(["omarchy-notification-send", "-u", "normal", summary, body], check=False)
+    except Exception:
+        try:
+            subprocess.run(["notify-send", "-u", "normal", summary, body], check=False)
+        except Exception:
+            pass
+
+def apply_power_profile(target):
+    try:
+        source = "ac" if is_ac_connected() else "battery"
+        subprocess.run(["omarchy-powerprofiles-set", source, target], check=False)
+        subprocess.run(["powerprofilesctl", "set", target], check=False)
+    except Exception:
+        try:
+            subprocess.run(["powerprofilesctl", "set", target], check=False)
+        except Exception:
+            pass
+
+def trigger_max_fan(seconds=120):
+    state = load_state()
+    current_mode = state.get("preferred_profile", "chill")
+    
+    # Verify hardware helper status first
+    if os.path.exists(HELPER_BIN):
+        try:
+            status_p = subprocess.run([HELPER_BIN, "status"], capture_output=True, text=True, check=False)
+            if status_p.returncode == 0:
+                h_info = json.loads(status_p.stdout)
+                if not h_info.get("supported", False):
+                    state["max_fan_supported"] = False
+                    state["max_fan_error"] = "MAXIMUM FAN CONTROL UNSUPPORTED: asus_custom_fan_curve interface not present"
+                    state["boost_until"] = 0
+                    state["max_fan_active"] = False
+                    save_state(state)
+                    notify("MAXIMUM FAN CONTROL UNSUPPORTED", "Laptop firmware did not expose custom fan curve controls")
+                    return False
+        except Exception as e:
+            state["max_fan_supported"] = False
+            state["max_fan_error"] = f"MAXIMUM FAN CONTROL UNSUPPORTED: {str(e)}"
+            save_state(state)
+            return False
+
+    # Attempt to apply 100% maximum fan speed (PWM 255)
+    helper_res = subprocess.run([HELPER_BIN, "max"], capture_output=True, text=True, check=False)
+    success = False
+    err_msg = ""
+    try:
+        res_data = json.loads(helper_res.stdout) if helper_res.stdout else {}
+        success = res_data.get("success", False)
+        err_msg = res_data.get("error", helper_res.stderr or "")
+    except Exception:
+        success = (helper_res.returncode == 0)
+        err_msg = helper_res.stderr or helper_res.stdout
+
+    if not success:
+        state["max_fan_supported"] = False
+        state["max_fan_error"] = err_msg or "MAXIMUM FAN CONTROL UNSUPPORTED: Failed to write 100% duty cycle"
+        state["boost_until"] = 0
+        state["max_fan_active"] = False
+        save_state(state)
+        notify("MAXIMUM FAN CONTROL UNSUPPORTED", err_msg or "Elevation failed or EC rejected maximum curve")
+        return False
+
+    # Also apply performance platform profile to maximize firmware thermal ceiling
+    apply_power_profile("performance")
+
+    state["max_fan_supported"] = True
+    state["max_fan_error"] = None
+    state["max_fan_active"] = True
+    state["boost_until"] = int(time.time() + seconds)
+    state["pre_boost_profile"] = current_mode
+    save_state(state)
+
+    notify(
+        f"MAXIMUM FAN SPEED 🚀 ({seconds}s)",
+        "Engaged 100% duty cycle on CPU & GPU cooling fans for 120 seconds"
+    )
+    return True
+
+def cancel_boost():
+    state = load_state()
+    if state.get("boost_until", 0) > 0 or state.get("max_fan_active", False):
+        state["boost_until"] = 0
+        state["max_fan_active"] = False
+        save_state(state)
+        # Restore hardware fan curve to factory auto mode
+        if os.path.exists(HELPER_BIN):
+            try:
+                subprocess.run([HELPER_BIN, "restore"], capture_output=True, text=True, check=False)
+            except Exception:
+                pass
+
+def stop_max_fan():
+    state = load_state()
+    restore_to = state.get("pre_boost_profile", "chill")
+    cancel_boost()
+
+    # Restore previous platform profile
+    if restore_to in ["chill", "auto"]:
+        set_profile(restore_to)
+    else:
+        apply_power_profile(restore_to)
+
+    notify("MAXIMUM FAN SPEED Stopped", f"Restored previous profile: {restore_to}")
+
+# Alias for backwards compatibility
+def trigger_boost(seconds=120):
+    return trigger_max_fan(seconds)
+
+def set_profile(profile):
+    cancel_boost()
+    profile = profile.lower()
+    state = load_state()
+
+    if profile in ["chill", "ultra", "cool40", "ultra-chill"]:
+        state["preferred_profile"] = "chill"
+        save_state(state)
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+        subprocess.run(["systemctl", "--user", "enable", "--now", SERVICE_NAME], check=False)
+        notify("Fan Mode: Ultra-Chill (<40°C)", "Active cooling ceiling active: Fans hold temperatures ≤ 40°C during browser & desktop usage")
+        return True
+
+    if profile in ["auto", "smart", "adaptive"]:
+        state["preferred_profile"] = "auto"
+        save_state(state)
+        subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
+        subprocess.run(["systemctl", "--user", "enable", "--now", SERVICE_NAME], check=False)
+        notify("Fan Mode: Smart Auto-Optimize", "Dynamic AI thermal scaling active: Boosts cooling when hot, stays quiet when cool")
+        return True
+
+    # Manual mode: stop auto-service if running
+    subprocess.run(["systemctl", "--user", "disable", "--now", SERVICE_NAME], check=False)
+
+    if profile in ["balanced", "dynamic", "normal"]:
+        target = "balanced"
+        display_name = "Dynamic Cool (Balanced)"
+        msg = "Proactive progressive cooling active across all temperatures"
+    elif profile in ["performance", "turbo", "boost", "perf"]:
+        target = "performance"
+        display_name = "Turbo Cool (Performance)"
+        msg = "Aggressive fan curve active for maximum cooling headroom"
+    elif profile in ["power-saver", "powersave", "quiet", "silent"]:
+        target = "power-saver"
+        display_name = "Silent / Low Noise"
+        msg = "Acoustic priority with lower fan speeds"
+    else:
+        print(f"Unknown profile: {profile}", file=sys.stderr)
+        return False
+
+    state["preferred_profile"] = target
+    save_state(state)
+    apply_power_profile(target)
+    notify(f"Fan Profile: {display_name}", msg)
+    return True
+
+def cycle_profile():
+    state = load_state()
+    pref = state.get("preferred_profile", "chill")
+    auto_active = is_auto_service_active()
+    current = get_platform_profile()
+
+    if auto_active:
+        if pref == "chill":
+            set_profile("auto")
+        else:
+            set_profile("balanced")
+    elif current == "balanced":
+        set_profile("performance")
+    elif current == "performance":
+        set_profile("power-saver")
+    else:
+        set_profile("chill")
+
+def run_auto_loop():
+    """Continuous daemon loop running under systemd --user"""
+    cool_counter = 0
+    last_applied = None
+
+    while True:
+        try:
+            state = load_state()
+            mode = state.get("preferred_profile", "chill")
+            boost_until = state.get("boost_until", 0)
+            now = time.time()
+
+            # Handle active MAXIMUM FAN SPEED
+            if boost_until > now:
+                time.sleep(1)
+                continue
+            elif boost_until > 0:
+                restore_to = state.get("pre_boost_profile", "chill")
+                stop_max_fan()
+                notify("MAXIMUM FAN SPEED Finished (120s)", f"120-second timer elapsed, restored profile: {restore_to}")
+                if restore_to in ["chill", "auto"]:
+                    mode = restore_to
+                else:
+                    break
+
+            cpu_t, gpu_t = get_temperatures()
+            max_t = max(cpu_t, gpu_t)
+
+            if not is_ac_connected():
+                # On battery power: prioritize battery longevity and silent power-saver operation
+                if max_t > 82:
+                    if last_applied != "balanced":
+                        apply_power_profile("balanced")
+                        last_applied = "balanced"
+                else:
+                    if last_applied != "power-saver":
+                        apply_power_profile("power-saver")
+                        last_applied = "power-saver"
+                time.sleep(4)
+                continue
+
+            if mode == "chill":
+                # ULTRA-CHILL MODE: Target ≤ 40°C
+                if max_t >= 40:
+                    cool_counter = 0
+                    if last_applied != "performance":
+                        apply_power_profile("performance")
+                        last_applied = "performance"
+                elif max_t <= 37:
+                    cool_counter += 1
+                    if cool_counter >= 3 and last_applied != "balanced":
+                        apply_power_profile("balanced")
+                        last_applied = "balanced"
+                else:
+                    cool_counter = 0
+
+            else:
+                # STANDARD SMART AUTO MODE: Target ≤ 55°C
+                if max_t >= 55:
+                    cool_counter = 0
+                    if last_applied != "performance":
+                        apply_power_profile("performance")
+                        last_applied = "performance"
+                elif max_t <= 46:
+                    cool_counter += 1
+                    if cool_counter >= 3 and last_applied != "balanced":
+                        apply_power_profile("balanced")
+                        last_applied = "balanced"
+                else:
+                    cool_counter = 0
+
+            time.sleep(2.5)
+        except Exception:
+            time.sleep(3)
+
+def get_status_json():
+    cpu_fan, gpu_fan = get_fan_speeds()
+    cpu_temp, gpu_temp = get_temperatures()
+    profile = get_platform_profile()
+    auto_active = is_auto_service_active()
+    policy = get_throttle_policy()
+    ac_power = is_ac_connected()
+
+    state = load_state()
+    pref = state.get("preferred_profile", "chill")
+    boost_until = state.get("boost_until", 0)
+    now = time.time()
+    
+    # Check if max fan is active
+    max_fan_active = (boost_until > now) and state.get("max_fan_active", False)
+    boost_remaining = int(boost_until - now) if (boost_until > now) else 0
+
+    # Format MM:SS countdown string
+    mins = boost_remaining // 60
+    secs = boost_remaining % 60
+    countdown_str = f"{mins:02d}:{secs:02d}"
+
+    # Helper hardware info
+    helper_status = {}
+    if os.path.exists(HELPER_BIN):
+        try:
+            h_proc = subprocess.run([HELPER_BIN, "status"], capture_output=True, text=True, timeout=1, check=False)
+            if h_proc.returncode == 0:
+                helper_status = json.loads(h_proc.stdout)
+        except Exception:
+            pass
+
+    curve_supported = helper_status.get("supported", False)
+    curve_writable = helper_status.get("writable", False)
+    max_fan_error = state.get("max_fan_error", None)
+
+    # Requested settings vs Measured RPM
+    if max_fan_active:
+        cpu_fan_req = "100% (PWM 255)"
+        gpu_fan_req = "100% (PWM 255)"
+        mode_id = "max_fan"
+        display_name = f"MAX FAN ({countdown_str})"
+        icon = "🚀"
+        color = "#ef4444"
+        desc = f"MAXIMUM FAN SPEED: 100% CPU & GPU duty cycle active ({countdown_str} remaining)"
+        status_label = f"MAX FAN 🚀 ({countdown_str})"
+    elif not curve_supported:
+        cpu_fan_req = "Auto (Firmware)"
+        gpu_fan_req = "Auto (Firmware)"
+        mode_id = "unsupported"
+        display_name = "UNSUPPORTED"
+        icon = "⚠️"
+        color = "#ef4444"
+        desc = "MAXIMUM FAN CONTROL UNSUPPORTED"
+        status_label = "MAX FAN UNSUPPORTED"
+    elif auto_active and pref == "chill":
+        cpu_fan_req = "Auto (Firmware)"
+        gpu_fan_req = "Auto (Firmware)"
+        mode_id = "chill"
+        display_name = "Ultra-Chill"
+        icon = "󰈐"
+        color = "#00f0ff"
+        desc = "Strict cooling target: Keeps CPU ≤ 40°C for web browsing"
+        status_label = "Icy Target ≤40°"
+    elif auto_active:
+        cpu_fan_req = "Auto (Firmware)"
+        gpu_fan_req = "Auto (Firmware)"
+        mode_id = "auto"
+        display_name = "Smart Auto"
+        icon = "󰈐"
+        color = "#38bdf8"
+        desc = "Dynamic active curve (Smart cooling on demand)"
+        status_label = "Adaptive Active"
+    elif profile == "performance":
+        cpu_fan_req = "Auto (Firmware)"
+        gpu_fan_req = "Auto (Firmware)"
+        mode_id = "performance"
+        display_name = "Turbo Cool"
+        icon = "󰈐"
+        color = "#f43f5e"
+        desc = "Aggressive fan curve (Cold CPU & GPU)"
+        status_label = "Turbo Max"
+    elif profile == "balanced":
+        cpu_fan_req = "Auto (Firmware)"
+        gpu_fan_req = "Auto (Firmware)"
+        mode_id = "balanced"
+        display_name = "Dynamic Cool"
+        icon = "󰈐"
+        color = "#22c55e"
+        desc = "Proactive progressive cooling at all temps"
+        status_label = "Optimal Cool"
+    else:
+        cpu_fan_req = "Auto (Firmware)"
+        gpu_fan_req = "Auto (Firmware)"
+        mode_id = "quiet"
+        display_name = "Silent"
+        icon = "󰈐"
+        color = "#94a3b8"
+        desc = "Low-noise quiet acoustics"
+        status_label = "Quiet Mode"
+
+    max_rpm = 6000.0
+    highest_fan = max(cpu_fan, gpu_fan)
+    fan_pct = round(min(100.0, (highest_fan / max_rpm) * 100.0))
+
+    data = {
+        "cpu_fan": cpu_fan,
+        "gpu_fan": gpu_fan,
+        "cpu_fan_rpm": cpu_fan,
+        "gpu_fan_rpm": gpu_fan,
+        "cpu_fan_req": cpu_fan_req,
+        "gpu_fan_req": gpu_fan_req,
+        "highest_fan": highest_fan,
+        "fan_pct": fan_pct,
+        "cpu_temp": cpu_temp,
+        "gpu_temp": gpu_temp,
+        "profile": profile,
+        "mode_id": mode_id,
+        "preferred_profile": pref,
+        "display_name": display_name,
+        "status_label": status_label,
+        "icon": icon,
+        "color": color,
+        "description": desc,
+        "auto_optimize": auto_active,
+        "is_chill_mode": auto_active and pref == "chill",
+        "max_fan_active": max_fan_active,
+        "max_fan_remaining": boost_remaining,
+        "max_fan_countdown": countdown_str,
+        "max_fan_supported": curve_supported,
+        "max_fan_writable": curve_writable,
+        "max_fan_error": max_fan_error,
+        "hardware_model": "ASUS TUF Gaming A15 (FA506NCG)",
+        "boost_active": max_fan_active,
+        "boost_remaining": boost_remaining,
+        "throttle_policy": policy,
+        "ac_power": ac_power
+    }
+    return json.dumps(data)
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ["status", "--json", "-j"]:
+        print(get_status_json())
+    elif sys.argv[1] in ["get"]:
+        print(get_platform_profile())
+    elif sys.argv[1] in ["set"]:
+        if len(sys.argv) > 2:
+            set_profile(sys.argv[2])
+        else:
+            print("Usage: omarchy-fan-control set [chill|auto|balanced|performance|power-saver]")
+    elif sys.argv[1] in ["cycle"]:
+        cycle_profile()
+    elif sys.argv[1] in ["max", "max-fan", "boost"]:
+        duration = int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 120
+        trigger_max_fan(duration)
+    elif sys.argv[1] in ["stop", "stop-max-fan", "cancel-boost"]:
+        stop_max_fan()
+    elif sys.argv[1] in ["auto-loop"]:
+        run_auto_loop()
+    elif sys.argv[1] in ["init", "restore"]:
+        state = load_state()
+        pref = state.get("preferred_profile", "chill")
+        set_profile(pref)
+    else:
+        print("Usage: omarchy-fan-control [status|set <profile>|cycle|max-fan [sec]|stop-max-fan|init|auto-loop]")
+
+if __name__ == "__main__":
+    main()

@@ -129,9 +129,13 @@ hl.animation({ leaf = "layers", enabled = true, speed = 4.0, bezier = "iosFluid"
 hl.animation({ leaf = "layersIn", enabled = true, speed = 3.8, bezier = "iosSpring", style = "popin 80%" })
 hl.animation({ leaf = "layersOut", enabled = true, speed = 2.8, bezier = "iosFluid", style = "fade" })
 
--- Blurring shell layers and popups for glassmorphism (exclude OSD overlay so whole screen is not blurred on volume/brightness)
-hl.layer_rule({ match = { namespace = "^(omarchy-(?!osd).*)$" }, blur = true, ignore_alpha = 0.12 })
-hl.layer_rule({ match = { namespace = "gtk-layer-shell" }, blur = true, ignore_alpha = 0.12 })
-hl.layer_rule({ match = { namespace = "quickshell" }, blur = true, ignore_alpha = 0.12 })
-hl.layer_rule({ match = { namespace = "rofi" }, blur = true, ignore_alpha = 0.12 })
+-- Blurring shell layers and popups for glassmorphism (exclude omarchy-osd using valid RE2 regex)
+hl.layer_rule({
+  match = { namespace = "^(omarchy-bar|omarchy-menu|omarchy-notifications|omarchy-polkit|omarchy-reminders|omarchy-clipboard|omarchy-emojis|omarchy-image-selector|omarchy-keyboard-panel|omarchy-network-qr|omarchy-dock)$" },
+  blur = true,
+  ignore_alpha = 0.20,
+})
+hl.layer_rule({ match = { namespace = "gtk-layer-shell" }, blur = true, ignore_alpha = 0.20 })
+hl.layer_rule({ match = { namespace = "quickshell" }, blur = true, ignore_alpha = 0.20 })
+hl.layer_rule({ match = { namespace = "rofi" }, blur = true, ignore_alpha = 0.20 })
 hl.layer_rule({ match = { namespace = "omarchy-osd" }, no_anim = true, animation = "none" })

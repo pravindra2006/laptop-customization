@@ -51,6 +51,7 @@ BarWidget {
   // UI State
   property bool popupOpened: false
   readonly property bool opened: popupOpened
+  readonly property string binDir: Quickshell.env("HOME") + "/.local/bin"
 
   IpcHandler {
     target: "pravindra.extra-tools"
@@ -91,12 +92,12 @@ BarWidget {
   }
 
   function startMaxFan() {
-    fanActionProc.command = ["/home/pravindra/.local/bin/omarchy-fan-control", "max-fan", "120"]
+    fanActionProc.command = [root.binDir + "/omarchy-fan-control", "max-fan", "120"]
     fanActionProc.running = true
   }
 
   function stopMaxFan() {
-    fanActionProc.command = ["/home/pravindra/.local/bin/omarchy-fan-control", "stop-max-fan"]
+    fanActionProc.command = [root.binDir + "/omarchy-fan-control", "stop-max-fan"]
     fanActionProc.running = true
   }
 
@@ -127,12 +128,12 @@ BarWidget {
   }
 
   function setFanProfile(profile) {
-    fanActionProc.command = ["/home/pravindra/.local/bin/omarchy-fan-control", "set", profile]
+    fanActionProc.command = [root.binDir + "/omarchy-fan-control", "set", profile]
     fanActionProc.running = true
   }
 
   function cycleFanProfile() {
-    fanActionProc.command = ["/home/pravindra/.local/bin/omarchy-fan-control", "cycle"]
+    fanActionProc.command = [root.binDir + "/omarchy-fan-control", "cycle"]
     fanActionProc.running = true
   }
 
@@ -151,7 +152,7 @@ BarWidget {
   }
 
   function cycleKbdBrightness() {
-    kbdActionProc.command = ["/home/pravindra/.local/bin/omarchy-keyboard-backlight", "cycle"]
+    kbdActionProc.command = [root.binDir + "/omarchy-keyboard-backlight", "cycle"]
     kbdActionProc.running = true
   }
 
@@ -169,7 +170,7 @@ BarWidget {
 
   Process {
     id: fanProc
-    command: ["/home/pravindra/.local/bin/omarchy-fan-control", "--json"]
+    command: [root.binDir + "/omarchy-fan-control", "--json"]
     stdout: SplitParser {
       onRead: function(line) {
         var str = line.trim()
@@ -204,7 +205,7 @@ BarWidget {
 
   Process {
     id: gpuProc
-    command: ["/home/pravindra/.local/bin/omarchy-gpu-toggle", "--status"]
+    command: [root.binDir + "/omarchy-gpu-toggle", "--status"]
     stdout: SplitParser {
       onRead: function(line) {
         var parts = line.trim().split("|")
@@ -218,7 +219,7 @@ BarWidget {
 
   Process {
     id: gpuToggleProc
-    command: ["/home/pravindra/.local/bin/omarchy-gpu-toggle"]
+    command: [root.binDir + "/omarchy-gpu-toggle"]
     onExited: {
       root.gpuSwitching = false
       gpuProc.running = true
@@ -227,7 +228,7 @@ BarWidget {
 
   Process {
     id: kbdProc
-    command: ["/home/pravindra/.local/bin/omarchy-keyboard-backlight", "get-json"]
+    command: [root.binDir + "/omarchy-keyboard-backlight", "get-json"]
     stdout: SplitParser {
       onRead: function(line) {
         try {
@@ -248,7 +249,7 @@ BarWidget {
 
   Process {
     id: hzProc
-    command: ["/home/pravindra/.local/bin/waybar-refresh-rate"]
+    command: [root.binDir + "/waybar-refresh-rate"]
     stdout: SplitParser {
       onRead: function(line) {
         try {
@@ -261,7 +262,7 @@ BarWidget {
 
   Process {
     id: hzToggleProc
-    command: ["/home/pravindra/.local/bin/waybar-refresh-rate", "--toggle"]
+    command: [root.binDir + "/waybar-refresh-rate", "--toggle"]
     onExited: hzProc.running = true
   }
 
@@ -368,14 +369,14 @@ BarWidget {
 
       Glass.GlassSurface {
         anchors.fill: parent
-        anchors.topMargin: Style.space(2)
-        anchors.bottomMargin: Style.space(2)
+        anchors.topMargin: Style.space(3)
+        anchors.bottomMargin: Style.space(3)
         z: -1
         shapeType: "pill"
         material: root.maxFanActive ? "tinted" : "clear"
         tint: root.maxFanActive ? "#ef4444" : Color.accent
         showShadow: false
-        chromaticAberration: 0.25
+        chromaticAberration: 0.22
         rimIntensity: 0.55
       }
 
@@ -393,7 +394,7 @@ BarWidget {
   // Organised Expandable Control Panel
   // ---------------------------------------------------------------------------
 
-  PopupCard {
+  KeyboardPanel {
     id: popup
     anchorItem: barButton
     owner: root

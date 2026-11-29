@@ -197,7 +197,7 @@ BarWidget {
     Row {
       id: horizontalRow
       visible: !root.vertical
-      spacing: Style.space(2)
+      spacing: Style.space(4)
       anchors.verticalCenter: parent.verticalCenter
 
       WidgetButton {
@@ -206,7 +206,7 @@ BarWidget {
         text: root.cpuText
         labelVisible: true
         hasVisualContent: true
-        horizontalMargin: 6
+        horizontalMargin: 7
         verticalPadding: 6
         tooltipText: "CPU Usage: " + root.cpuUsage + "%\nClick to view per-core breakdown"
         active: root.cpuUsage > 90 || root.cpuPopupOpened
@@ -214,14 +214,14 @@ BarWidget {
 
         Glass.GlassSurface {
           anchors.fill: parent
-          anchors.topMargin: Style.space(2)
-          anchors.bottomMargin: Style.space(2)
+          anchors.topMargin: Style.space(3)
+          anchors.bottomMargin: Style.space(3)
           z: -1
           shapeType: "pill"
           material: root.cpuUsage > 90 ? "tinted" : "clear"
           tint: root.cpuUsage > 90 ? "#ef4444" : "#38bdf8"
           showShadow: false
-          chromaticAberration: 0.25
+          chromaticAberration: 0.22
           rimIntensity: 0.55
         }
 
@@ -240,7 +240,7 @@ BarWidget {
         text: root.ramText
         labelVisible: true
         hasVisualContent: true
-        horizontalMargin: 6
+        horizontalMargin: 7
         verticalPadding: 6
         tooltipText: "RAM: " + root.memUsedGb.toFixed(2) + " GB / " + root.memTotalGb.toFixed(2) + " GB (" + root.memPercent + "%)\n"
           + (root.swapTotalGb > 0 ? "Swap: " + root.swapUsedGb.toFixed(2) + " GB / " + root.swapTotalGb.toFixed(2) + " GB (" + root.swapPercent + "%)\n" : "")
@@ -250,14 +250,14 @@ BarWidget {
 
         Glass.GlassSurface {
           anchors.fill: parent
-          anchors.topMargin: Style.space(2)
-          anchors.bottomMargin: Style.space(2)
+          anchors.topMargin: Style.space(3)
+          anchors.bottomMargin: Style.space(3)
           z: -1
           shapeType: "pill"
           material: root.memPercent > 90 ? "tinted" : "clear"
           tint: root.memPercent > 90 ? "#ef4444" : "#34d399"
           showShadow: false
-          chromaticAberration: 0.25
+          chromaticAberration: 0.22
           rimIntensity: 0.55
         }
 
@@ -303,7 +303,7 @@ BarWidget {
     }
   }
 
-  PopupCard {
+  KeyboardPanel {
     id: cpuPopup
     anchorItem: cpuButton
     owner: root

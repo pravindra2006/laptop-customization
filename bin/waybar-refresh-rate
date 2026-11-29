@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# Waybar Refresh Rate Controller for Hyprland
+# Minimal, robust, seamless toggling between 60Hz and 144Hz
+# ==============================================================================
+
+set -euo pipefail
+
+get_monitor_info() {
+    hyprctl monitors -j 2>/dev/null || echo "[]"
+}
+
+toggle_rate() {
+    local info
+    info=$(get_monitor_info)
+    local cur_rate
+    cur_rate=$(printf '%s' "$info" | jq -r '.[0].refreshRate // 60 | floor')
+    local mon_name
+    mon_name=$(printf '%s' "$info" | jq -r '.[0].name // "eDP-1"')
+    local width
+    width=$(printf '%s' "$info" | jq -r '.[0].width // 1920')
+    local height
+    height=$(printf '%s' "$info" | jq -r '.[0].height // 1080')
+    local scale
+    scale=$(printf '%s' "$info" | jq -r '.[0].scale // 1')
+
+    if (( cur_rate >= 100 )); then
+        local target_rate=60
+        hyprctl eval "hl.monitor({ output = '${mon_name}', mode = '${width}x${height}@${target_rate}', position = '0x0', scale = ${scale} })" >/dev/null 2>&1
+        notify-send -u low -t 2000 -i video-display "Display Refresh Rate" "Switched to 60Hz (Battery Saver)" 2>/dev/null || true
+    else
+        local target_rate=144
+        hyprctl eval "hl.monitor({ output = '${mon_name}', mode = '${width}x${height}@${target_rate}', position = '0x0', scale = ${scale} })" >/dev/null 2>&1
+        notify-send -u low -t 2000 -i video-display "Display Refresh Rate" "Switched to 144Hz (Ultra Smooth)" 2>/dev/null || true
+    fi
+
+    # Trigger instant Waybar refresh on RTMIN+8
+    pkill -SIGRTMIN+8 waybar 2>/dev/null || true
+}
+
+output_status() {
+    local info
+    info=$(get_monitor_info)
+    local cur_rate
+    cur_rate=$(printf '%s' "$info" | jq -r '.[0].refreshRate // 60 | floor')
+    local mon_name
+    mon_name=$(printf '%s' "$info" | jq -r '.[0].name // "eDP-1"')
+    local width
+    width=$(printf '%s' "$info" | jq -r '.[0].width // 1920')
+    local height
+    height=$(printf '%s' "$info" | jq -r '.[0].height // 1080')
+
+    local target_toggle="60Hz"
+    if (( cur_rate < 100 )); then
+        target_toggle="144Hz"
+    fi
+
+    local tooltip="󰍹 Display Refresh Rate\n━━━━━━━━━━━━━━━━━━━━\nOutput: ${mon_name} (${width}x${height})\nCurrent Rate: ${cur_rate}Hz\n━━━━━━━━━━━━━━━━━━━━\n• Click: Switch to ${target_toggle}"
+
+    printf '{"text":"󰍹 %dHz","tooltip":"%s","class":"hz-%d"}\n' "$cur_rate" "$tooltip" "$cur_rate"
+}
+
+case "${1:-}" in
+    --toggle|toggle)
+        toggle_rate
+        ;;
+    *)
+        output_status
+        ;;
+esac

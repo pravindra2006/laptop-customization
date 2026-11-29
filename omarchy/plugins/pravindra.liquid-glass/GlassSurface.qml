@@ -89,34 +89,7 @@ Item {
     }
   })
 
-  // Soft outer rim bloom (for hover "glow" & active depth)
-  Rectangle {
-    visible: root.showShadow
-    anchors.fill: parent
-    anchors.margins: -Style.space(1)
-    radius: root.resolvedRadius + Style.space(1)
-    color: "transparent"
-    border.width: (root.hovered && root.glowEffect) ? 2 : 1
-    border.color: (root.hovered && root.glowEffect)
-      ? Qt.rgba(1, 1, 1, 0.22)
-      : Qt.rgba(0, 0, 0, 0.24)
-    Behavior on border.color { ColorAnimation { duration: Style.duration(160) } }
-  }
-
-  Rectangle {
-    visible: root.showShadow
-    anchors.fill: parent
-    anchors.topMargin: Style.space(2)
-    anchors.bottomMargin: -Style.space(3)
-    anchors.leftMargin: -Style.space(1)
-    anchors.rightMargin: -Style.space(1)
-    radius: root.resolvedRadius + Style.space(1)
-    color: Qt.rgba(0, 0, 0, (root.hovered && root.glowEffect) ? 0.22 : 0.16)
-    z: -1
-    Behavior on color { ColorAnimation { duration: Style.duration(180) } }
-  }
-
-  // Main Glass Body (clipped to pill / circle / squircle)
+  // Main Glass Body (clipped to pill / circle / squircle — zero stray outer boxes)
   Rectangle {
     id: bodyClip
     anchors.fill: parent
@@ -168,28 +141,20 @@ Item {
       }
     }
 
-    // 4. Chromatic Edge Refraction Fringe (cool cyan upper-left / warm violet lower-right)
+    // 4. Chromatic Edge Refraction Fringe (cool cyan left / warm violet right, clipped to pill/circle radius)
     Rectangle {
       anchors.fill: parent
       radius: parent.radius
       visible: root.chromaticAberration > 0.02
-      color: "transparent"
-      border.width: 1.5
-      border.color: "transparent"
-
-      Rectangle {
-        anchors.fill: parent
-        radius: parent.radius
-        opacity: Math.min(0.32, root.chromaticAberration * (root.hovered ? 0.34 : 0.22))
-        gradient: Gradient {
-          orientation: Gradient.Horizontal
-          GradientStop { position: 0.0; color: Qt.rgba(0.42, 0.85, 1.0, 0.35) }
-          GradientStop { position: 0.25; color: "transparent" }
-          GradientStop { position: 0.75; color: "transparent" }
-          GradientStop { position: 1.0; color: Qt.rgba(0.92, 0.58, 1.0, 0.30) }
-        }
-        Behavior on opacity { NumberAnimation { duration: Style.duration(160) } }
+      opacity: Math.min(0.32, root.chromaticAberration * (root.hovered ? 0.34 : 0.22))
+      gradient: Gradient {
+        orientation: Gradient.Horizontal
+        GradientStop { position: 0.0; color: Qt.rgba(0.42, 0.85, 1.0, 0.35) }
+        GradientStop { position: 0.25; color: "transparent" }
+        GradientStop { position: 0.75; color: "transparent" }
+        GradientStop { position: 1.0; color: Qt.rgba(0.92, 0.58, 1.0, 0.30) }
       }
+      Behavior on opacity { NumberAnimation { duration: Style.duration(160) } }
     }
 
     // 5. Inner Top Glossy Specular Highlight (inset 0 1px 0 var(--lg-highlight))
@@ -198,8 +163,8 @@ Item {
       anchors.left: parent.left
       anchors.right: parent.right
       anchors.topMargin: 1
-      anchors.leftMargin: Math.max(4, root.resolvedRadius * 0.42)
-      anchors.rightMargin: Math.max(4, root.resolvedRadius * 0.42)
+      anchors.leftMargin: Math.max(4, root.resolvedRadius * 0.48)
+      anchors.rightMargin: Math.max(4, root.resolvedRadius * 0.48)
       height: 1.25
       radius: 1
       gradient: Gradient {
@@ -212,30 +177,14 @@ Item {
       }
     }
 
-    // Soft top inner glaze dome (simulates overhead rim reflection fading inward)
+    // Soft top inner glaze dome (uses exact parent.radius so corners stay 100% rounded)
     Rectangle {
-      anchors.top: parent.top
-      anchors.left: parent.left
-      anchors.right: parent.right
-      height: Math.min(parent.height * 0.46, 18)
+      anchors.fill: parent
+      radius: parent.radius
       gradient: Gradient {
-        GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, root.material === "clear" ? 0.10 : 0.16) }
-        GradientStop { position: 1.0; color: "transparent" }
-      }
-    }
-
-    // 6. Subtle Corner Boost Catchlight (from liquid-glass-js cornerBoost)
-    Rectangle {
-      visible: root.cornerBoost > 0.05
-      anchors.top: parent.top
-      anchors.left: parent.left
-      width: Math.min(parent.width * 0.36, 44)
-      height: Math.min(parent.height * 0.45, 18)
-      radius: root.resolvedRadius
-      opacity: root.cornerBoost * (root.hovered ? 0.42 : 0.25)
-      gradient: Gradient {
-        GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 0.32) }
-        GradientStop { position: 1.0; color: "transparent" }
+        GradientStop { position: 0.0;  color: Qt.rgba(1, 1, 1, root.material === "clear" ? 0.10 : 0.16) }
+        GradientStop { position: 0.48; color: "transparent" }
+        GradientStop { position: 1.0;  color: "transparent" }
       }
     }
   }

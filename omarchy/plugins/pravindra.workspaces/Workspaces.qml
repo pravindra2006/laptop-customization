@@ -275,22 +275,20 @@ BarWidget {
         opacity: occupied || shown ? 1 : 0.5
         horizontalMargin: 6
         verticalPadding: 6
-        fixedWidth: root.vertical ? root.barSize : Style.space(20)
+        fixedWidth: root.vertical ? root.barSize : Style.space(24)
         fixedHeight: root.barSize
 
         Glass.GlassSurface {
-          visible: shown || occupied
-          anchors.fill: parent
-          anchors.topMargin: Style.space(2)
-          anchors.bottomMargin: Style.space(2)
-          anchors.leftMargin: Style.space(1)
-          anchors.rightMargin: Style.space(1)
+          visible: shown
+          width: Style.space(22)
+          height: Style.space(22)
+          anchors.centerIn: parent
           z: -1
-          shapeType: "pill"
-          material: shown ? "tinted" : "clear"
-          tintOpacity: shown ? 0.28 : 0.04
-          rimIntensity: shown ? 0.72 : 0.32
-          chromaticAberration: shown ? 0.35 : 0.12
+          shapeType: "circle"
+          material: "tinted"
+          tintOpacity: 0.26
+          rimIntensity: 0.72
+          chromaticAberration: 0.32
           showShadow: false
         }
 

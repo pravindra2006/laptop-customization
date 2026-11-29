@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""
+ASUS TUF Gaming A15 Hardware Fan Control Helper
+Direct hardware-level fan control interface for ASUS TUF Gaming A15 (FA506NCG).
+Controls CPU & GPU fan curves via official Linux kernel asus-wmi sysfs interface:
+  /sys/class/hwmon/hwmon*/asus_custom_fan_curve
+"""
+
+import sys
+import os
+import glob
+import json
+import subprocess
+import time
+
+STATE_DIR = os.path.expanduser("~/.local/state/omarchy")
+STATE_FILE = os.path.join(STATE_DIR, "fan-control.json")
+
+def ensure_state_dir():
+    os.makedirs(STATE_DIR, exist_ok=True)
+
+def find_hwmons():
+    asus_hwmon = None
+    curve_hwmon = None
+    for h in glob.glob("/sys/class/hwmon/hwmon*"):
+        name_path = os.path.join(h, "name")
+        if os.path.exists(name_path):
+            try:
+                name = open(name_path).read().strip()
+                if name == "asus":
+                    asus_hwmon = h
+                elif name == "asus_custom_fan_curve":
+                    curve_hwmon = h
+            except Exception:
+                pass
+    return asus_hwmon, curve_hwmon
+
+def get_fan_rpms():
+    asus_hwmon, _ = find_hwmons()
+    cpu_rpm = 0
+    gpu_rpm = 0
+    if asus_hwmon:
+        f1 = os.path.join(asus_hwmon, "fan1_input")
+        f2 = os.path.join(asus_hwmon, "fan2_input")
+        l1_file = os.path.join(asus_hwmon, "fan1_label")
+        l2_file = os.path.join(asus_hwmon, "fan2_label")
+        l1 = open(l1_file).read().strip().lower() if os.path.exists(l1_file) else "cpu"
+        l2 = open(l2_file).read().strip().lower() if os.path.exists(l2_file) else "gpu"
+
+        if os.path.exists(f1):
+            try:
+                val = int(open(f1).read().strip())
+                if "gpu" in l1:
+                    gpu_rpm = val
+                else:
+                    cpu_rpm = val
+            except Exception:
+                pass
+        if os.path.exists(f2):
+            try:
+                val = int(open(f2).read().strip())
+                if "cpu" in l2:
+                    cpu_rpm = val
+                else:
+                    gpu_rpm = val
+            except Exception:
+                pass
+    return cpu_rpm, gpu_rpm
+
+def check_curve_writability():
+    _, curve_hwmon = find_hwmons()
+    if not curve_hwmon:
+        return False, "Hardware custom fan curve interface (asus_custom_fan_curve) not detected"
+    p1 = os.path.join(curve_hwmon, "pwm1_enable")
+    if not os.path.exists(p1):
+        return False, "pwm1_enable node missing"
+    if os.access(p1, os.W_OK):
+        return True, "Writable"
+    return False, "Permission denied (root or udev rule required)"
+
+def apply_curve_100(curve_hwmon):
+    """
+    Writes 100% duty cycle (PWM 255) across all 8 points for both CPU and GPU fans,
+    then writes 1 to pwm1_enable and pwm2_enable to activate custom curve mode.
+    """
+    temps = [30, 40, 50, 60, 70, 80, 90, 100]
+    pwms = [255, 255, 255, 255, 255, 255, 255, 255]
+
+    for fan_idx in [1, 2]:
+        for pt_idx in range(1, 9):
+            t_node = os.path.join(curve_hwmon, f"pwm{fan_idx}_auto_point{pt_idx}_temp")
+            p_node = os.path.join(curve_hwmon, f"pwm{fan_idx}_auto_point{pt_idx}_pwm")
+            with open(t_node, "w") as f:
+                f.write(str(temps[pt_idx - 1]))
+            with open(p_node, "w") as f:
+                f.write(str(pwms[pt_idx - 1]))
+
+        enable_node = os.path.join(curve_hwmon, f"pwm{fan_idx}_enable")
+        with open(enable_node, "w") as f:
+            f.write("1")
+
+def restore_curve_auto(curve_hwmon):
+    """
+    Writes 2 (Factory Auto) to pwm1_enable and pwm2_enable to restore official firmware control.
+    """
+    for fan_idx in [1, 2]:
+        enable_node = os.path.join(curve_hwmon, f"pwm{fan_idx}_enable")
+        if os.path.exists(enable_node):
+            with open(enable_node, "w") as f:
+                f.write("2")
+
+def grant_sysfs_permissions(curve_hwmon):
+    """
+    If running with elevated privileges, sets mode 0666 on all pwm* files
+    so normal user process can manage 120s timer and cleanup without further prompts.
+    """
+    try:
+        for f in glob.glob(os.path.join(curve_hwmon, "pwm*")):
+            os.chmod(f, 0o666)
+    except Exception:
+        pass
+
+def run_privileged(args):
+    """
+    Executes this script with pkexec if needed.
+    """
+    cmd = ["pkexec", sys.executable, os.path.abspath(__file__)] + args
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        return proc.returncode == 0, proc.stdout.strip(), proc.stderr.strip()
+    except Exception as e:
+        return False, "", str(e)
+
+def main():
+    if len(sys.argv) < 2:
+        cmd = "status"
+    else:
+        cmd = sys.argv[1].lower().lstrip("-")
+
+    asus_hwmon, curve_hwmon = find_hwmons()
+    cpu_rpm, gpu_rpm = get_fan_rpms()
+    is_writable, writability_reason = check_curve_writability()
+
+    if cmd == "status":
+        pwm1_mode = 2
+        pwm2_mode = 2
+        if curve_hwmon:
+            try:
+                pwm1_mode = int(open(os.path.join(curve_hwmon, "pwm1_enable")).read().strip())
+                pwm2_mode = int(open(os.path.join(curve_hwmon, "pwm2_enable")).read().strip())
+            except Exception:
+                pass
+
+        res = {
+            "hardware_model": "ASUS TUF Gaming A15 (FA506NCG)",
+            "telemetry_hwmon": asus_hwmon,
+            "curve_hwmon": curve_hwmon,
+            "supported": curve_hwmon is not None,
+            "writable": is_writable,
+            "writability_reason": writability_reason,
+            "cpu_fan_rpm": cpu_rpm,
+            "gpu_fan_rpm": gpu_rpm,
+            "pwm1_enable": pwm1_mode,
+            "pwm2_enable": pwm2_mode,
+            "is_max_active": (pwm1_mode == 1 and pwm2_mode == 1)
+        }
+        print(json.dumps(res, indent=2))
+        return
+
+    if cmd in ["max", "set-max"]:
+        if not curve_hwmon:
+            print(json.dumps({
+                "success": False,
+                "error": "MAXIMUM FAN CONTROL UNSUPPORTED: asus_custom_fan_curve interface not present"
+            }))
+            sys.exit(1)
+
+        # If not writable and not root, try privileged helper
+        if not is_writable and os.geteuid() != 0:
+            ok, out, err = run_privileged(["set-max"])
+            if not ok:
+                print(json.dumps({
+                    "success": False,
+                    "error": f"MAXIMUM FAN CONTROL UNSUPPORTED: Elevation failed ({err or out or 'Authentication cancelled'})"
+                }))
+                sys.exit(1)
+            print(out)
+            return
+
+        # Direct write (either writable or root)
+        try:
+            apply_curve_100(curve_hwmon)
+            if os.geteuid() == 0:
+                grant_sysfs_permissions(curve_hwmon)
+            print(json.dumps({
+                "success": True,
+                "requested_cpu_pwm": 255,
+                "requested_gpu_pwm": 255,
+                "requested_cpu_pct": 100,
+                "requested_gpu_pct": 100,
+                "message": "Maximum 100% fan duty cycle engaged on CPU & GPU fans"
+            }))
+        except Exception as e:
+            print(json.dumps({
+                "success": False,
+                "error": f"MAXIMUM FAN CONTROL UNSUPPORTED: {str(e)}"
+            }))
+            sys.exit(1)
+        return
+
+    if cmd in ["restore", "auto", "reset"]:
+        if not curve_hwmon:
+            print(json.dumps({"success": False, "error": "Hardware fan curve not present"}))
+            sys.exit(1)
+
+        if not is_writable and os.geteuid() != 0:
+            ok, out, err = run_privileged(["restore"])
+            if not ok:
+                print(json.dumps({"success": False, "error": f"Elevation failed: {err}"}))
+                sys.exit(1)
+            print(out)
+            return
+
+        try:
+            restore_curve_auto(curve_hwmon)
+            print(json.dumps({
+                "success": True,
+                "message": "Restored factory automatic fan profile"
+            }))
+        except Exception as e:
+            print(json.dumps({"success": False, "error": str(e)}))
+            sys.exit(1)
+        return
+
+    if cmd == "install-rule":
+        if os.geteuid() != 0:
+            ok, out, err = run_privileged(["install-rule"])
+            if not ok:
+                print(json.dumps({"success": False, "error": err}))
+                sys.exit(1)
+            print(out)
+            return
+
+        rule_path = "/etc/udev/rules.d/99-asus-fan-curve.rules"
+        rule_content = 'ACTION=="add|change", SUBSYSTEM=="hwmon", ATTR{name}=="asus_custom_fan_curve", RUN+="/bin/chmod -R 0666 /sys%p"\n'
+        with open(rule_path, "w") as f:
+            f.write(rule_content)
+        subprocess.run(["udevadm", "control", "--reload-rules"], check=False)
+        subprocess.run(["udevadm", "trigger", "--subsystem-match=hwmon"], check=False)
+        if curve_hwmon:
+            grant_sysfs_permissions(curve_hwmon)
+        print(json.dumps({"success": True, "message": "udev rule installed and applied"}))
+        return
+
+    print(f"Unknown command: {cmd}", file=sys.stderr)
+    sys.exit(1)
+
+if __name__ == "__main__":
+    main()

@@ -215,8 +215,8 @@ Item {
               anchors.left: parent.left
               anchors.right: parent.right
               anchors.topMargin: 1
-              anchors.leftMargin: 3
-              anchors.rightMargin: 3
+              anchors.leftMargin: Math.max(3, parent.radius)
+              anchors.rightMargin: Math.max(3, parent.radius)
               height: 1
               radius: 0.5
               color: Qt.rgba(1, 1, 1, 0.52)

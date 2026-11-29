@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""
+Omarchy Keyboard Backlight & Aura RGB Manager
+Controls ASUS keyboard brightness, colors (White, RGB presets, Hex), and lighting modes.
+"""
+
+import sys
+import os
+import json
+import subprocess
+import shutil
+
+DEV_NAME = "asus::kbd_backlight"
+SYSFS_BASE = f"/sys/class/leds/{DEV_NAME}"
+SYSFS_BRIGHTNESS = f"{SYSFS_BASE}/brightness"
+SYSFS_MAX_BRIGHTNESS = f"{SYSFS_BASE}/max_brightness"
+SYSFS_RGB_MODE = f"{SYSFS_BASE}/kbd_rgb_mode"
+SYSFS_RGB_STATE = f"{SYSFS_BASE}/kbd_rgb_state"
+
+STATE_DIR = os.path.expanduser("~/.local/state/omarchy")
+STATE_FILE = os.path.join(STATE_DIR, "keyboard-backlight.json")
+
+COLOR_PRESETS = {
+    "white":   {"hex": "#FFFFFF", "rgb": (255, 255, 255), "name": "Crisp White"},
+    "cyan":    {"hex": "#00F0FF", "rgb": (0, 240, 255),   "name": "Ice Cyan"},
+    "blue":    {"hex": "#0088FF", "rgb": (0, 136, 255),   "name": "Electric Blue"},
+    "purple":  {"hex": "#B000FF", "rgb": (176, 0, 255),   "name": "Neon Purple"},
+    "pink":    {"hex": "#FF0088", "rgb": (255, 0, 136),   "name": "Hot Pink"},
+    "red":     {"hex": "#FF0033", "rgb": (255, 0, 51),    "name": "Cyber Red"},
+    "orange":  {"hex": "#FF6600", "rgb": (255, 102, 0),   "name": "Sunset Orange"},
+    "yellow":  {"hex": "#FFE600", "rgb": (255, 230, 0),   "name": "Cyber Yellow"},
+    "green":   {"hex": "#00FF66", "rgb": (0, 255, 102),   "name": "Matrix Green"},
+}
+
+MODES = {
+    0: "Static",
+    1: "Breathing",
+    2: "Rainbow Cycle",
+    3: "Strobing",
+}
+
+MODE_ALIASES = {
+    "static": 0,
+    "breathe": 1,
+    "breathing": 1,
+    "rainbow": 2,
+    "cycle": 2,
+    "rainbow-cycle": 2,
+    "strobe": 3,
+    "strobing": 3,
+}
+
+SPEEDS = {
+    0: "Slow",
+    1: "Medium",
+    2: "Fast",
+}
+
+SPEED_ALIASES = {
+    "slow": 0,
+    "0": 0,
+    "med": 1,
+    "medium": 1,
+    "1": 1,
+    "fast": 2,
+    "2": 2,
+}
+
+def load_state():
+    os.makedirs(STATE_DIR, exist_ok=True)
+    default_state = {
+        "last_on_brightness": 3,
+        "color_name": "white",
+        "hex": "#FFFFFF",
+        "r": 255,
+        "g": 255,
+        "b": 255,
+        "mode": 0,
+        "speed": 0
+    }
+    if os.path.exists(STATE_FILE):
+        try:
+            with open(STATE_FILE, "r") as f:
+                data = json.load(f)
+                default_state.update(data)
+        except Exception:
+            pass
+    return default_state
+
+def save_state(state):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        with open(STATE_FILE, "w") as f:
+            json.dump(state, f, indent=2)
+    except Exception:
+        pass
+
+def get_max_brightness():
+    if shutil.which("brightnessctl"):
+        try:
+            out = subprocess.check_output(["brightnessctl", "-d", DEV_NAME, "max"], text=True, stderr=subprocess.DEVNULL).strip()
+            return int(out)
+        except Exception:
+            pass
+    if os.path.exists(SYSFS_MAX_BRIGHTNESS):
+        try:
+            with open(SYSFS_MAX_BRIGHTNESS, "r") as f:
+                return int(f.read().strip())
+        except Exception:
+            pass
+    return 3
+
+def get_brightness():
+    if shutil.which("brightnessctl"):
+        try:
+            out = subprocess.check_output(["brightnessctl", "-d", DEV_NAME, "get"], text=True, stderr=subprocess.DEVNULL).strip()
+            return int(out)
+        except Exception:
+            pass
+    if os.path.exists(SYSFS_BRIGHTNESS):
+        try:
+            with open(SYSFS_BRIGHTNESS, "r") as f:
+                return int(f.read().strip())
+        except Exception:
+            pass
+    return 0
+
+def set_brightness(val):
+    max_b = get_max_brightness()
+    val = max(0, min(val, max_b))
+    
+    # 1. Try brightnessctl (works without sudo via systemd logind)
+    success = False
+    if shutil.which("brightnessctl"):
+        try:
+            res = subprocess.run(["brightnessctl", "-d", DEV_NAME, "set", str(val)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if res.returncode == 0:
+                success = True
+        except Exception:
+            pass
+
+    # 2. Direct sysfs fallback
+    if not success and os.path.exists(SYSFS_BRIGHTNESS):
+        try:
+            with open(SYSFS_BRIGHTNESS, "w") as f:
+                f.write(str(val))
+            success = True
+        except Exception:
+            pass
+
+    # Update state
+    state = load_state()
+    if val > 0:
+        state["last_on_brightness"] = val
+    save_state(state)
+    return get_brightness()
+
+def hex_to_rgb(hex_str):
+    hex_str = hex_str.lstrip("#")
+    if len(hex_str) == 3:
+        hex_str = "".join([c*2 for c in hex_str])
+    if len(hex_str) == 6:
+        try:
+            return (int(hex_str[0:2], 16), int(hex_str[2:4], 16), int(hex_str[4:6], 16))
+        except ValueError:
+            pass
+    return (255, 255, 255)
+
+def rgb_to_hex(r, g, b):
+    return f"#{r:02X}{g:02X}{b:02X}"
+
+def apply_rgb(r, g, b, mode=0, speed=0, cmd=1):
+    r = max(0, min(255, int(r)))
+    g = max(0, min(255, int(g)))
+    b = max(0, min(255, int(b)))
+    mode = max(0, min(3, int(mode)))
+    speed = max(0, min(2, int(speed)))
+    cmd = max(0, min(1, int(cmd)))
+
+    payload = f"{cmd} {mode} {r} {g} {b} {speed}\n"
+    applied = False
+
+    # 1. Check direct write to sysfs
+    if os.path.exists(SYSFS_RGB_MODE):
+        try:
+            with open(SYSFS_RGB_MODE, "w") as f:
+                f.write(payload)
+            applied = True
+        except PermissionError:
+            # Try sudo -n
+            res = subprocess.run(["sudo", "-n", "tee", SYSFS_RGB_MODE], input=payload.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if res.returncode == 0:
+                applied = True
+            else:
+                # Try pkexec
+                cmd_sh = f"echo '{payload.strip()}' > {SYSFS_RGB_MODE} && chmod a+rw {SYSFS_RGB_MODE} {SYSFS_RGB_STATE} 2>/dev/null"
+                res = subprocess.run(["pkexec", "sh", "-c", cmd_sh], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                if res.returncode == 0:
+                    applied = True
+        except Exception:
+            pass
+
+    # 2. asusctl fallback if present
+    if not applied and shutil.which("asusctl"):
+        hex_code = f"{r:02x}{g:02x}{b:02x}"
+        try:
+            if mode == 0:
+                subprocess.run(["asusctl", "aura", "effect", "static", "-c", hex_code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif mode == 1:
+                spd_str = "low" if speed == 0 else ("med" if speed == 1 else "high")
+                subprocess.run(["asusctl", "aura", "effect", "breathe", "-c", hex_code, "-s", spd_str], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            elif mode == 2:
+                subprocess.run(["asusctl", "aura", "effect", "rainbow-cycle"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            applied = True
+        except Exception:
+            pass
+
+    # 3. openrgb fallback if present
+    if not applied and shutil.which("openrgb"):
+        hex_code = f"{r:02x}{g:02x}{b:02x}"
+        try:
+            subprocess.run(["openrgb", "-d", "0", "-c", hex_code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            applied = True
+        except Exception:
+            pass
+
+    return applied
+
+def set_color(color_spec, mode=None, speed=None):
+    state = load_state()
+    color_key = color_spec.lower()
+
+    if color_key in COLOR_PRESETS:
+        preset = COLOR_PRESETS[color_key]
+        r, g, b = preset["rgb"]
+        hex_val = preset["hex"]
+        color_name = color_key
+    elif color_spec.startswith("#") or len(color_spec) in (3, 6):
+        r, g, b = hex_to_rgb(color_spec)
+        hex_val = rgb_to_hex(r, g, b)
+        color_name = "custom"
+        # Check if matches any preset
+        for k, v in COLOR_PRESETS.items():
+            if v["rgb"] == (r, g, b):
+                color_name = k
+                break
+    else:
+        # Default to white
+        r, g, b = (255, 255, 255)
+        hex_val = "#FFFFFF"
+        color_name = "white"
+
+    if mode is not None:
+        state["mode"] = mode
+    if speed is not None:
+        state["speed"] = speed
+
+    state["r"] = r
+    state["g"] = g
+    state["b"] = b
+    state["hex"] = hex_val
+    state["color_name"] = color_name
+
+    apply_rgb(r, g, b, state["mode"], state["speed"])
+    save_state(state)
+
+    # If keyboard was turned off, turn it on to visual level
+    cur = get_brightness()
+    if cur == 0:
+        last = state.get("last_on_brightness", 3)
+        set_brightness(last if last > 0 else 3)
+
+def set_mode(mode_spec):
+    state = load_state()
+    if isinstance(mode_spec, str) and mode_spec.lower() in MODE_ALIASES:
+        mode_val = MODE_ALIASES[mode_spec.lower()]
+    else:
+        try:
+            mode_val = int(mode_spec)
+        except ValueError:
+            mode_val = 0
+    mode_val = max(0, min(3, mode_val))
+    state["mode"] = mode_val
+    apply_rgb(state["r"], state["g"], state["b"], state["mode"], state["speed"])
+    save_state(state)
+
+def set_speed(speed_spec):
+    state = load_state()
+    if isinstance(speed_spec, str) and speed_spec.lower() in SPEED_ALIASES:
+        speed_val = SPEED_ALIASES[speed_spec.lower()]
+    else:
+        try:
+            speed_val = int(speed_spec)
+        except ValueError:
+            speed_val = 0
+    speed_val = max(0, min(2, speed_val))
+    state["speed"] = speed_val
+    apply_rgb(state["r"], state["g"], state["b"], state["mode"], state["speed"])
+    save_state(state)
+
+def get_status_json():
+    cur = get_brightness()
+    max_b = get_max_brightness()
+    pct = round((cur / max_b) * 100) if max_b > 0 else 0
+    state = load_state()
+
+    has_rgb = os.path.exists(SYSFS_RGB_MODE) or shutil.which("asusctl") is not None or shutil.which("openrgb") is not None
+
+    data = {
+        "brightness": cur,
+        "maxBrightness": max_b,
+        "percentage": pct,
+        "isOn": cur > 0,
+        "color": state.get("color_name", "white"),
+        "hex": state.get("hex", "#FFFFFF"),
+        "r": state.get("r", 255),
+        "g": state.get("g", 255),
+        "b": state.get("b", 255),
+        "mode": state.get("mode", 0),
+        "modeName": MODES.get(state.get("mode", 0), "Static"),
+        "speed": state.get("speed", 0),
+        "speedName": SPEEDS.get(state.get("speed", 0), "Slow"),
+        "hasRgb": has_rgb
+    }
+    return json.dumps(data)
+
+def setup_udev_rule():
+    rule_content = 'ACTION=="add|change", SUBSYSTEM=="leds", KERNEL=="asus::kbd_backlight", RUN+="/bin/chmod 0666 /sys/class/leds/asus::kbd_backlight/kbd_rgb_mode /sys/class/leds/asus::kbd_backlight/kbd_rgb_state /sys/class/leds/asus::kbd_backlight/brightness"\n'
+    rule_path = "/etc/udev/rules.d/99-asus-kbd-rgb.rules"
+    try:
+        cmd = f"echo '{rule_content.strip()}' | sudo tee {rule_path} >/dev/null && sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=leds && sudo chmod 0666 {SYSFS_RGB_MODE} {SYSFS_RGB_STATE} 2>/dev/null"
+        subprocess.run(cmd, shell=True, check=True)
+        print("Successfully installed ASUS Keyboard RGB udev rule!")
+        return True
+    except Exception as e:
+        print(f"Error configuring udev rule: {e}", file=sys.stderr)
+        return False
+
+def main():
+    if len(sys.argv) < 2:
+        print(get_brightness())
+        return
+
+    cmd = sys.argv[1].lower()
+
+    if cmd in ("get", "status"):
+        print(get_brightness())
+    elif cmd in ("get-json", "json"):
+        print(get_status_json())
+    elif cmd == "max":
+        print(get_max_brightness())
+    elif cmd == "set":
+        if len(sys.argv) > 2:
+            try:
+                val = int(sys.argv[2])
+                print(set_brightness(val))
+            except ValueError:
+                print(get_brightness())
+        else:
+            print(get_brightness())
+    elif cmd == "toggle":
+        cur = get_brightness()
+        if cur > 0:
+            set_brightness(0)
+        else:
+            state = load_state()
+            last = state.get("last_on_brightness", 3)
+            set_brightness(last if last > 0 else 3)
+        print(get_brightness())
+    elif cmd == "cycle":
+        cur = get_brightness()
+        max_b = get_max_brightness()
+        next_val = (cur + 1) % (max_b + 1)
+        print(set_brightness(next_val))
+    elif cmd == "up":
+        cur = get_brightness()
+        print(set_brightness(cur + 1))
+    elif cmd == "down":
+        cur = get_brightness()
+        print(set_brightness(cur - 1))
+    elif cmd == "white":
+        set_color("white", mode=0)
+        cur = get_brightness()
+        if cur == 0:
+            set_brightness(3)
+        print(get_brightness())
+    elif cmd == "color":
+        if len(sys.argv) > 2:
+            set_color(sys.argv[2])
+        print(get_brightness())
+    elif cmd == "mode":
+        if len(sys.argv) > 2:
+            set_mode(sys.argv[2])
+        print(get_brightness())
+    elif cmd == "speed":
+        if len(sys.argv) > 2:
+            set_speed(sys.argv[2])
+        print(get_brightness())
+    elif cmd == "rgb":
+        if len(sys.argv) >= 5:
+            r = int(sys.argv[2])
+            g = int(sys.argv[3])
+            b = int(sys.argv[4])
+            mode = int(sys.argv[5]) if len(sys.argv) > 5 else 0
+            speed = int(sys.argv[6]) if len(sys.argv) > 6 else 0
+            apply_rgb(r, g, b, mode, speed)
+            state = load_state()
+            state.update({"r": r, "g": g, "b": b, "hex": rgb_to_hex(r, g, b), "color_name": "custom", "mode": mode, "speed": speed})
+            save_state(state)
+        print(get_brightness())
+    elif cmd == "setup-udev":
+        setup_udev_rule()
+    else:
+        # If passed a number directly
+        try:
+            val = int(cmd)
+            print(set_brightness(val))
+        except ValueError:
+            print(get_brightness())
+
+if __name__ == "__main__":
+    main()

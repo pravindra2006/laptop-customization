@@ -42,27 +42,29 @@ BarWidget {
     id: triggerBtn
     bar: root.bar
     anchors.verticalCenter: parent.verticalCenter
+    fixedWidth: Style.space(26)
+    fixedHeight: root.barSize
     text: "󰂵"
     active: root.popupOpened
     useActiveColor: false
     tooltipText: "Liquid Glass UI Studio\nClick to inspect materials, effects & optics"
 
     GlassSurface {
-      anchors.fill: parent
-      anchors.topMargin: Style.space(2)
-      anchors.bottomMargin: Style.space(2)
+      width: Style.space(22)
+      height: Style.space(22)
+      anchors.centerIn: parent
       z: -1
-      shapeType: "pill"
+      shapeType: "circle"
       material: root.popupOpened ? "tinted" : "clear"
       showShadow: false
-      chromaticAberration: 0.30
-      rimIntensity: 0.60
+      chromaticAberration: 0.28
+      rimIntensity: 0.62
     }
 
     onPressed: function() { root.toggle() }
   }
 
-  PopupCard {
+  KeyboardPanel {
     id: popup
     anchorItem: triggerBtn
     owner: root

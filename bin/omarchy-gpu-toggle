@@ -1,0 +1,29 @@
+#!/bin/bash
+set -euo pipefail
+
+# Support status query
+if [[ "${1-}" == "--status" ]]; then
+    mode=$(supergfxctl -g 2>/dev/null || echo "Unknown")
+    pwr=$(supergfxctl -S 2>/dev/null || echo "unknown")
+    echo "$mode|$pwr"
+    exit 0
+fi
+
+# Query current graphics mode from ASUS supergfxd daemon
+current_mode=$(supergfxctl -g 2>/dev/null || echo "Unknown")
+
+if [[ "$current_mode" == "Hybrid" ]]; then
+    # Currently Hybrid -> Switch to Integrated (ASUS Eco / Battery Saving)
+    out=$(supergfxctl -m Integrated 2>&1 || true)
+    omarchy-notification-send -u low "GPU Mode: Integrated (Eco)" "NVIDIA dGPU disabled for battery saving (ASUS Eco Mode)."
+    echo "OFF"
+else
+    # Currently Integrated -> Switch to Hybrid (ASUS Standard / On-Demand)
+    out=$(supergfxctl -m Hybrid 2>&1 || true)
+    if echo "$out" | grep -qi "Logout required"; then
+        omarchy-notification-send -u normal "GPU Mode: Hybrid (Pending)" "Switched to Hybrid mode. Please log out and back in to activate NVIDIA dGPU."
+    else
+        omarchy-notification-send -u low "GPU Mode: Hybrid (Standard)" "NVIDIA dGPU enabled on-demand (ASUS Standard Mode)."
+    fi
+    echo "ON"
+fi

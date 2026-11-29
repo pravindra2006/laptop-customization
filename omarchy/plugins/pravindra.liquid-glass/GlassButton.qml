@@ -133,10 +133,10 @@ Item {
       Rectangle {
         id: shimmerBeam
         width: Math.max(Style.space(28), parent.width * 0.45)
-        height: parent.height * 2
-        y: -parent.height * 0.5
+        height: Math.max(2, parent.height - 2)
+        y: 1
         x: -width - Style.space(12)
-        rotation: 22
+        radius: height / 2
         opacity: 0.0
         gradient: Gradient {
           orientation: Gradient.Horizontal
