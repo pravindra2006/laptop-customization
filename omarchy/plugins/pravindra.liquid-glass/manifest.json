@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "pravindra.liquid-glass",
+  "name": "Liquid Glass UI",
+  "version": "1.0.0",
+  "author": "pravindra",
+  "description": "Apple Liquid Glass UI kit & live optical studio recreating liquid-glass-js and @glass-ui/button natively",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "LiquidGlassWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Liquid Glass Studio",
+    "description": "Interactive Liquid Glass UI showcase and optical material controls",
+    "category": "Appearance",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

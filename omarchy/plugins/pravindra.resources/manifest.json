@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "pravindra.resources",
+  "name": "System Resources",
+  "version": "1.0.0",
+  "author": "pravindra",
+  "description": "Clean and minimal CPU and RAM usage monitor",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "ResourcesWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "System Resources",
+    "description": "Clean and minimal CPU and RAM usage monitor",
+    "category": "System",
+    "allowMultiple": false
+  }
+}

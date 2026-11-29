@@ -4,6 +4,20 @@ Personal Omarchy Linux customizations and hardware-tuned configurations.
 
 ## Changelog
 
+### 2026-11-29 — Apple Liquid Glass UI & Bar Reorganization
+- **Liquid Glass Component Kit (`omarchy/plugins/pravindra.liquid-glass/`):**
+  - `GlassSurface.qml`, `GlassButton.qml`, `GlassSlider.qml`, and `LiquidGlassWidget.qml` recreating `dashersw/liquid-glass-js` & `@glass-ui/button` natively in GPU-accelerated Qt Quick (`135deg` specular rims, inner top gloss, chromatic edge glint, shimmer/glow/ripple/lift/scale effects, `1.04 x 0.96` spring squash & stretch).
+- **Applied Everywhere Smoothly (Zero Heavy Shader Overhead):**
+  - `omarchy/plugins/pravindra.audio/` — Liquid Glass sliders on Master Output, Mic Input, and Per-App streams
+  - `omarchy/plugins/pravindra.monitor/` — Liquid Glass Brightness & Text Size sliders + `GlassButton` scale pills
+  - `omarchy/plugins/pravindra.osd/` — Liquid Glass Volume/Brightness/Media OSD capsule & progress bar
+  - `omarchy/plugins/pravindra.power/` & `omarchy/plugins/pravindra.workspaces/` — Liquid Glass profile buttons & workspace pills
+- **Bar & Hardware Controls Cleanup:**
+  - `omarchy/plugins/pravindra.resources/` — Moved CPU % & RAM % (` CPU %`, `󰘚 RAM %`) to top-left bar
+  - `omarchy/plugins/pravindra.extra-tools/` — Reorganized & cleaned up right-side Fan & Hardware popup (kept Fan RPM, Max Fan 120s, Fan Profiles, Eco/dGPU, 144Hz/60Hz, Kbd brightness)
+- **System-Wide Styling & Blur:**
+  - `omarchy/shell.toml`, `omarchy/shell.json` (`glassy` bar), and `hypr/looknfeel.lua` (blur vibrancy & `ignore_alpha` layer rules)
+
 ### 2026-11-28 — Unified Safe Max-Loudness Speaker Setup
 - **Removed split/unused audio modes:**
   - Deleted Zebronics headphone profile (`zeb_jupiter_sink` / `98-zeb-jupiter.conf` / `zeb-sound`)
