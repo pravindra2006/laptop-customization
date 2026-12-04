@@ -6,16 +6,19 @@ TS="$(date +%s)"
 
 CHECK_ONLY=false
 WITH_AUDIO=false
+FIX_FILES=false
 
 for arg in "$@"; do
   case "$arg" in
     --check)      CHECK_ONLY=true ;;
     --with-audio) WITH_AUDIO=true ;;
+    --fix-files)  FIX_FILES=true ;;
     --all)        WITH_AUDIO=true ;;
     -h|--help)
-      echo "Usage: ./install.sh [--check] [--with-audio] [--all]"
+      echo "Usage: ./install.sh [--check] [--with-audio] [--fix-files] [--all]"
       echo "  --check       Verify all system, Omarchy, Hyprland, and hardware assumptions without modifying files"
       echo "  --with-audio  Also verify and install PipeWire speaker DSP tuning (ALC256)"
+      echo "  --fix-files   Remove rclone/GoogleDrive mount & conflicting nautilus.service"
       echo "  --all         Install everything after all assumptions pass"
       exit 0
       ;;
@@ -212,6 +215,10 @@ if [[ "$WITH_AUDIO" == true ]]; then
   systemctl --user daemon-reload || true
   systemctl --user enable --now omarchy-speaker-tuning.service || true
   echo "Enabled PipeWire speaker tuning service"
+fi
+
+if [[ "$FIX_FILES" == true ]]; then
+  bash "$REPO_DIR/scripts/fix-nautilus-remove-gdrive.sh"
 fi
 
 hyprctl reload
