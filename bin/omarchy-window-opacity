@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""
+omarchy-window-opacity
+Adjusts window and background transparency dynamically across Hyprland and terminals.
+"""
+
+import sys
+import os
+import re
+import subprocess
+
+STATE_DIR = os.path.expanduser("~/.local/state/omarchy")
+STATE_FILE = os.path.join(STATE_DIR, "window-opacity")
+LOOKNFEEL_FILE = os.path.expanduser("~/.config/hypr/looknfeel.lua")
+
+MIN_PERCENT = 30
+MAX_PERCENT = 100
+DEFAULT_PERCENT = 86
+
+def get_looknfeel_percent():
+    if os.path.exists(LOOKNFEEL_FILE):
+        try:
+            with open(LOOKNFEEL_FILE, "r") as f:
+                content = f.read()
+                m = re.search(r'active_opacity\s*=\s*([0-9.]+)', content)
+                if m:
+                    float_val = float(m.group(1))
+                    val = int(round(float_val * 100))
+                    return max(MIN_PERCENT, min(MAX_PERCENT, val))
+        except Exception:
+            pass
+    return None
+
+def get_current_percent():
+    state_exists = os.path.exists(STATE_FILE)
+    looknfeel_exists = os.path.exists(LOOKNFEEL_FILE)
+
+    # If looknfeel.lua was updated more recently than state file, prefer looknfeel.lua
+    if looknfeel_exists and (not state_exists or os.path.getmtime(LOOKNFEEL_FILE) > os.path.getmtime(STATE_FILE)):
+        val = get_looknfeel_percent()
+        if val is not None:
+            return val
+
+    if state_exists:
+        try:
+            with open(STATE_FILE, "r") as f:
+                val = int(f.read().strip())
+                if MIN_PERCENT <= val <= MAX_PERCENT:
+                    return val
+        except Exception:
+            pass
+
+    val = get_looknfeel_percent()
+    if val is not None:
+        return val
+
+    return DEFAULT_PERCENT
+
+def calculate_opacities(percent):
+    percent = max(MIN_PERCENT, min(MAX_PERCENT, percent))
+    act = percent / 100.0
+
+    if percent >= 100:
+        inact = 1.0
+        term = 1.0
+    else:
+        inact = max(0.20, min(1.0, (percent * 0.72) / 100.0))
+        term = max(0.25, min(1.0, (percent * 0.64) / 100.0))
+
+    return f"{act:.2f}", f"{inact:.2f}", f"{term:.2f}"
+
+def apply_hyprland(act_str, inact_str):
+    lua_code = (
+        f"hl.config({{ decoration = {{ active_opacity = {act_str}, inactive_opacity = {inact_str} }} }}); "
+        f"hl.window_rule({{ match = {{ class = '.*' }}, opacity = '{act_str} {inact_str}' }})"
+    )
+    try:
+        subprocess.run(["hyprctl", "eval", lua_code], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception:
+        pass
+
+def update_terminals(term_str):
+    # Kitty
+    kitty_path = os.path.expanduser("~/.config/kitty/kitty.conf")
+    if os.path.exists(kitty_path):
+        try:
+            with open(kitty_path, "r") as f:
+                content = f.read()
+            new_content = re.sub(r'^[#\s]*background_opacity\s+.*$', f'background_opacity {term_str}', content, flags=re.MULTILINE)
+            with open(kitty_path, "w") as f:
+                f.write(new_content)
+            subprocess.run(["pkill", "-USR1", "kitty"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+    # Ghostty
+    ghostty_path = os.path.expanduser("~/.config/ghostty/config")
+    if os.path.exists(ghostty_path):
+        try:
+            with open(ghostty_path, "r") as f:
+                content = f.read()
+            new_content = re.sub(r'^[#\s]*background-opacity\s*=.*$', f'background-opacity = {term_str}', content, flags=re.MULTILINE)
+            with open(ghostty_path, "w") as f:
+                f.write(new_content)
+            subprocess.run(["pkill", "-SIGUSR2", "ghostty"], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+
+    # Alacritty
+    alacritty_path = os.path.expanduser("~/.config/alacritty/alacritty.toml")
+    if os.path.exists(alacritty_path):
+        try:
+            with open(alacritty_path, "r") as f:
+                content = f.read()
+            new_content = re.sub(r'^[#\s]*opacity\s*=.*$', f'opacity = {term_str}', content, flags=re.MULTILINE)
+            with open(alacritty_path, "w") as f:
+                f.write(new_content)
+        except Exception:
+            pass
+
+    # Foot
+    foot_path = os.path.expanduser("~/.config/foot/foot.ini")
+    if os.path.exists(foot_path):
+        try:
+            with open(foot_path, "r") as f:
+                content = f.read()
+            new_content = re.sub(r'^[#\s]*alpha=.*$', f'alpha={term_str}', content, flags=re.MULTILINE)
+            with open(foot_path, "w") as f:
+                f.write(new_content)
+        except Exception:
+            pass
+
+def update_looknfeel(act_str, inact_str):
+    if not os.path.exists(LOOKNFEEL_FILE):
+        return
+    try:
+        with open(LOOKNFEEL_FILE, "r") as f:
+            content = f.read()
+
+        # Update active_opacity and inactive_opacity in decoration table
+        content = re.sub(r'active_opacity\s*=\s*[0-9.]+', f'active_opacity = {act_str}', content)
+        content = re.sub(r'inactive_opacity\s*=\s*[0-9.]+', f'inactive_opacity = {inact_str}', content)
+
+        # Update window rules
+        content = re.sub(r'o\.window\(".\*",\s*\{\s*opacity\s*=\s*"[0-9.]+\s+[0-9.]+"\s*\}\)',
+                         f'o.window(".*", {{ opacity = "{act_str} {inact_str}" }})', content)
+        content = re.sub(r'o\.window\(\{\s*tag\s*=\s*"default-opacity"\s*\},\s*\{\s*opacity\s*=\s*"[0-9.]+\s+[0-9.]+"\s*\}\)',
+                         f'o.window({{ tag = "default-opacity" }}, {{ opacity = "{act_str} {inact_str}" }})', content)
+        content = re.sub(r'o\.window\(\{\s*tag\s*=\s*"chromium-based-browser"\s*\},\s*\{\s*opacity\s*=\s*"[0-9.]+\s+[0-9.]+"\s*\}\)',
+                         f'o.window({{ tag = "chromium-based-browser" }}, {{ opacity = "{act_str} {inact_str}" }})', content)
+        content = re.sub(r'o\.window\(\{\s*tag\s*=\s*"firefox-based-browser"\s*\},\s*\{\s*opacity\s*=\s*"[0-9.]+\s+[0-9.]+"\s*\}\)',
+                         f'o.window({{ tag = "firefox-based-browser" }}, {{ opacity = "{act_str} {inact_str}" }})', content)
+
+        with open(LOOKNFEEL_FILE, "w") as f:
+            f.write(content)
+    except Exception:
+        pass
+
+def save_state(percent):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        with open(STATE_FILE, "w") as f:
+            f.write(str(percent))
+    except Exception:
+        pass
+
+def main():
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "get"
+
+    if cmd == "get":
+        print(get_current_percent())
+    elif cmd in ("preview", "preview-opacity"):
+        if len(sys.argv) < 3:
+            return
+        try:
+            percent = int(round(float(sys.argv[2])))
+            act, inact, _ = calculate_opacities(percent)
+            apply_hyprland(act, inact)
+        except Exception:
+            pass
+    elif cmd in ("set", "set-opacity"):
+        if len(sys.argv) < 3:
+            return
+        try:
+            percent = int(round(float(sys.argv[2])))
+            percent = max(MIN_PERCENT, min(MAX_PERCENT, percent))
+            act, inact, term = calculate_opacities(percent)
+            apply_hyprland(act, inact)
+            update_looknfeel(act, inact)
+            update_terminals(term)
+            save_state(percent)
+            print(f"Applied window opacity: {percent}% (active: {act}, inactive: {inact}, term: {term})")
+        except Exception as e:
+            print(f"Error setting opacity: {e}", file=sys.stderr)
+            sys.exit(1)
+    else:
+        print("Usage: omarchy-window-opacity [get|preview <percent>|set <percent>]")
+
+if __name__ == "__main__":
+    main()

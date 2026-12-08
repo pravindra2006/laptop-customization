@@ -32,6 +32,9 @@ chmod +x install.sh
 
 # Also remove rclone Google Drive mount & conflicting nautilus.service
 ./install.sh --fix-files
+
+# Also remove unused legacy Waybar configs, replaced plugins, and inactive user daemons
+./install.sh --cleanup
 ```
 
 Existing `~/.config/omarchy/shell.json`, `~/.config/omarchy/shell.toml`, and `~/.config/hypr/looknfeel.lua` files are automatically backed up with a timestamp before applying.
@@ -46,4 +49,16 @@ Existing `~/.config/omarchy/shell.json`, `~/.config/omarchy/shell.toml`, and `~/
 
 # Apply cleanup (stops/removes rclone-gdrive, ~/GoogleDrive if empty, bookmarks, and nautilus.service)
 ./scripts/fix-nautilus-remove-gdrive.sh
+```
+
+## Legacy Waybar, Plugin & Service Cleanup
+
+[`scripts/cleanup-unused-waybar-plugins.sh`](scripts/cleanup-unused-waybar-plugins.sh) removes legacy Waybar configs (`~/.config/waybar*`, `waybar-fan-control`, `waybar-gpu-mode`), unused splash files, 11 replaced `pravindra.*` shell plugins + `.bak.*` backups, and unused background services (`omarchy-network-traffic.service`, `omarchy-wallpaper-sync.service`, `productivity-os.service`) while preserving active scripts (`waybar-refresh-rate`, `omarchy-fan-control`, etc.):
+
+```bash
+# Preview cleanup actions without modifying anything
+./scripts/cleanup-unused-waybar-plugins.sh --dry-run
+
+# Apply cleanup
+./scripts/cleanup-unused-waybar-plugins.sh
 ```

@@ -20,6 +20,10 @@ Panel {
   property int pendingBrightnessPercent: 0
   property bool brightnessSetQueued: false
   property bool brightnessAvailable: false
+  property int windowOpacityPercent: 86
+  property int pendingOpacityPercent: 86
+  property bool opacitySetQueued: false
+  property bool opacityDragging: false
   property string internalMonitor: ""
   property string externalMonitor: ""
   property string focusedMonitor: ""
@@ -77,6 +81,7 @@ Panel {
   readonly property var visibleSections: {
     var list = []
     if (brightnessAvailable) list.push("brightness")
+    list.push("transparency")
     list.push("textsize")
     list.push("scale")
     if (displays.length > 1) list.push("monitors")
@@ -84,20 +89,21 @@ Panel {
   }
 
   function sectionCount(section) {
-    if (section === "brightness") return 0  // only the slider sentinel at -1
-    if (section === "textsize") return 0    // slider sentinel at -1, like brightness
+    if (section === "brightness") return 0    // only the slider sentinel at -1
+    if (section === "transparency") return 0  // slider sentinel at -1
+    if (section === "textsize") return 0      // slider sentinel at -1, like brightness
     if (section === "scale") return scaleValues.length
     if (section === "monitors") return displays.length
     return 0
   }
 
   function sectionIsSingleRow(section) {
-    // brightness and text size are lone sliders; scale presets sit horizontally.
-    return section === "brightness" || section === "textsize" || section === "scale"
+    // brightness, transparency, and text size are lone sliders; scale presets sit horizontally.
+    return section === "brightness" || section === "transparency" || section === "textsize" || section === "scale"
   }
 
   function sectionFirstIndex(section) {
-    if (section === "brightness" || section === "textsize") return -1
+    if (section === "brightness" || section === "transparency" || section === "textsize") return -1
     return 0
   }
 
@@ -148,6 +154,11 @@ Panel {
     setBrightness(root.brightnessPercent + delta)
   }
 
+  function adjustOpacity(delta) {
+    if (focusSection !== "transparency") return
+    setOpacity(root.windowOpacityPercent + delta)
+  }
+
   function activateCursor() {
     if (focusSection === "scale" && selectedIndex >= 0 && selectedIndex < scaleValues.length) {
       setScale(scaleValues[selectedIndex])
@@ -157,7 +168,7 @@ Panel {
       var d = displays[selectedIndex]
       if (d) toggleDisplay(d.name, d.enabled)
     }
-    // brightness: no separate action; the slider value is the action.
+    // brightness/transparency: no separate action; the slider value is the action.
   }
 
   function clampCursor() {
@@ -170,8 +181,8 @@ Panel {
     }
     var count = sectionCount(focusSection)
     if (sectionIsSingleRow(focusSection)) {
-      // brightness/text size use the -1 sentinel; scale clamps into the presets.
-      if (focusSection === "brightness" || focusSection === "textsize") selectedIndex = -1
+      // brightness/transparency/text size use the -1 sentinel; scale clamps into the presets.
+      if (focusSection === "brightness" || focusSection === "transparency" || focusSection === "textsize") selectedIndex = -1
       else if (selectedIndex < 0 || selectedIndex >= count) selectedIndex = 0
       return
     }
@@ -234,6 +245,35 @@ Panel {
 
   function refresh() {
     if (!stateProc.running) stateProc.running = true
+    if (!getOpacityProc.running) getOpacityProc.running = true
+  }
+
+  function previewOpacity(value) {
+    var percent = Math.max(30, Math.min(100, Math.round(value)))
+    root.windowOpacityPercent = percent
+    root.pendingOpacityPercent = percent
+    opacityPreviewDebounce.restart()
+  }
+
+  function applyPreviewOpacity() {
+    if (previewOpacityProc.running) return
+    previewOpacityProc.command = [Quickshell.env("HOME") + "/.local/bin/omarchy-window-opacity", "preview", String(root.pendingOpacityPercent)]
+    previewOpacityProc.running = true
+  }
+
+  function setOpacity(value) {
+    var percent = Math.max(30, Math.min(100, Math.round(value)))
+    root.windowOpacityPercent = percent
+    root.pendingOpacityPercent = percent
+
+    if (setOpacityProc.running) {
+      root.opacitySetQueued = true
+      return
+    }
+
+    root.opacitySetQueued = false
+    setOpacityProc.command = [Quickshell.env("HOME") + "/.local/bin/omarchy-window-opacity", "set", String(percent)]
+    setOpacityProc.running = true
   }
 
   function setBrightness(value) {
@@ -446,6 +486,43 @@ Panel {
     onRunningChanged: if (!running) root.refresh()
   }
 
+  Process {
+    id: getOpacityProc
+    command: [Quickshell.env("HOME") + "/.local/bin/omarchy-window-opacity", "get"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var val = parseInt(String(text || "").trim(), 10)
+        if (!isNaN(val) && val >= 30 && val <= 100 && !root.opacityDragging) {
+          root.windowOpacityPercent = val
+        }
+      }
+    }
+  }
+
+  Timer {
+    id: opacityPreviewDebounce
+    interval: 40
+    repeat: false
+    onTriggered: root.applyPreviewOpacity()
+  }
+
+  Process {
+    id: previewOpacityProc
+    stdout: StdioCollector { waitForEnd: true }
+  }
+
+  Process {
+    id: setOpacityProc
+    stdout: StdioCollector { waitForEnd: true }
+    onRunningChanged: {
+      if (running) return
+      if (root.opacitySetQueued) {
+        root.setOpacity(root.pendingOpacityPercent)
+      }
+    }
+  }
+
   // Applies text size via the CLI, which rewrites the shell override file;
   // Style picks the new base-size up through its own file watch, so there's
   // nothing to refresh here.
@@ -512,6 +589,7 @@ Panel {
         if (dy !== 0) root.moveCursor(dy)
         else if (dx !== 0) {
           if (root.focusSection === "brightness") root.adjustBrightness(dx * 5)
+          else if (root.focusSection === "transparency") root.adjustOpacity(dx * 5)
           else if (root.focusSection === "textsize") root.adjustTextSize(dx)
           else if (root.focusSection === "scale") root.moveCursorH(dx)
         }
@@ -661,6 +739,80 @@ Panel {
                 onHoveredChanged: if (hovered && !root.reflowingText) {
                   root.cursorActive = true
                   root.focusSection = "brightness"
+                  root.selectedIndex = -1
+                }
+              }
+            }
+          }
+
+          // ---------- Transparency ----------
+          PanelSeparator {
+            foreground: root.bar.foreground
+          }
+
+          Column {
+            width: parent.width
+            spacing: Style.space(6)
+
+            Item {
+              width: parent.width
+              implicitHeight: Math.max(opacityHeader.implicitHeight, opacityPercent.implicitHeight)
+
+              PanelSectionHeader {
+                id: opacityHeader
+                text: "TRANSPARENCY"
+                foreground: root.bar.foreground
+                fontFamily: root.bar.fontFamily
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+              }
+
+              Text {
+                id: opacityPercent
+                textFormat: Text.PlainText
+                text: Commons.I18n.formatNumber(Math.round(opacitySlider.dragging ? opacitySlider.liveValue : root.windowOpacityPercent)) + "%"
+                color: Qt.darker(root.bar.foreground, 1.4)
+                font.family: root.bar.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                anchors.right: parent.right
+                anchors.rightMargin: Style.space(6)
+                anchors.verticalCenter: parent.verticalCenter
+              }
+            }
+
+            CursorSurface {
+              id: opacityRow
+              width: parent.width
+              height: opacitySlider.implicitHeight + Style.spacing.controlGap
+              hasCursor: root.cursorActive && root.focusSection === "transparency" && root.selectedIndex === -1
+              onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(opacityRow)
+              foreground: root.bar.foreground
+              outline: true
+
+              Glass.GlassSlider {
+                id: opacitySlider
+                bar: root.bar
+                anchors.fill: parent
+                anchors.leftMargin: Style.space(6)
+                anchors.rightMargin: Style.space(6)
+                minimum: 30
+                maximum: 100
+                step: 1
+                value: root.windowOpacityPercent
+                integer: true
+                onDraggingChanged: root.opacityDragging = dragging
+                onMoved: function(v) { root.previewOpacity(v) }
+                onReleased: function(v) {
+                  opacityPreviewDebounce.stop()
+                  root.setOpacity(v)
+                }
+              }
+
+              HoverHandler {
+                onHoveredChanged: if (hovered && !root.reflowingText) {
+                  root.cursorActive = true
+                  root.focusSection = "transparency"
                   root.selectedIndex = -1
                 }
               }

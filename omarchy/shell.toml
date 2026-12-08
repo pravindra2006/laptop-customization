@@ -1,7 +1,7 @@
 # Omarchy Liquid Glass UI (recreating glass-ui.crenspire.com & liquid-glass-js)
 
 [font]
-base-size = 11
+base-size = 14
 
 [bar]
 background-alpha = 0.35

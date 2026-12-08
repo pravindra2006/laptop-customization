@@ -24,8 +24,8 @@ hl.config({
     rounding_power = 2,
 
     -- Window opacities for enhanced wallpaper visibility
-    active_opacity = 0.86,
-    inactive_opacity = 0.62,
+    active_opacity = 1.00,
+    inactive_opacity = 1.00,
     fullscreen_opacity = 1.0,
 
     -- Subtle focus dimming
@@ -88,10 +88,10 @@ o.window("btop", { center = true })
 o.window("btop", { size = { 1560, 1000 } })
 
 -- General window opacity: enhanced wallpaper visibility
-o.window(".*", { opacity = "0.86 0.62" })
-o.window({ tag = "default-opacity" }, { opacity = "0.86 0.62" })
-o.window({ tag = "chromium-based-browser" }, { opacity = "0.86 0.62" })
-o.window({ tag = "firefox-based-browser" }, { opacity = "0.86 0.62" })
+o.window(".*", { opacity = "1.00 1.00" })
+o.window({ tag = "default-opacity" }, { opacity = "1.00 1.00" })
+o.window({ tag = "chromium-based-browser" }, { opacity = "1.00 1.00" })
+o.window({ tag = "firefox-based-browser" }, { opacity = "1.00 1.00" })
 
 -- ============================================================================
 -- BEST-IN-CLASS FLUID & SPRING PHYSICS ANIMATIONS
