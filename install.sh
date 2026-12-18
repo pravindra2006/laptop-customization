@@ -190,15 +190,17 @@ backup_if_exists() {
 echo ""
 echo "All assumptions matched. Installing..."
 
-mkdir -p "$HOME/.config/omarchy/plugins" "$HOME/.config/hypr" "$HOME/.local/bin"
+mkdir -p "$HOME/.config/omarchy/plugins" "$HOME/.config/hypr" "$HOME/.config/kitty" "$HOME/.local/bin"
 
 backup_if_exists "$HOME/.config/omarchy/shell.json"
 backup_if_exists "$HOME/.config/omarchy/shell.toml"
 backup_if_exists "$HOME/.config/hypr/looknfeel.lua"
+backup_if_exists "$HOME/.config/kitty/kitty.conf"
 
 cp "$REPO_DIR/omarchy/shell.json" "$HOME/.config/omarchy/shell.json"
 cp "$REPO_DIR/omarchy/shell.toml" "$HOME/.config/omarchy/shell.toml"
 cp "$REPO_DIR/hypr/looknfeel.lua" "$HOME/.config/hypr/looknfeel.lua"
+cp "$REPO_DIR/kitty/kitty.conf" "$HOME/.config/kitty/kitty.conf"
 
 for plugin_dir in "$REPO_DIR"/omarchy/plugins/*/; do
   plugin_name="$(basename "$plugin_dir")"
@@ -230,5 +232,6 @@ fi
 
 hyprctl reload
 omarchy restart shell
+omarchy restart terminal || true
 
 echo "Done! Configuration installed and active."

@@ -37,7 +37,7 @@ chmod +x install.sh
 ./install.sh --cleanup
 ```
 
-Existing `~/.config/omarchy/shell.json`, `~/.config/omarchy/shell.toml`, and `~/.config/hypr/looknfeel.lua` files are automatically backed up with a timestamp before applying.
+Existing `~/.config/omarchy/shell.json`, `~/.config/omarchy/shell.toml`, `~/.config/hypr/looknfeel.lua`, and `~/.config/kitty/kitty.conf` files are automatically backed up with a timestamp before applying.
 
 ## File Manager Fix & Rclone Cleanup
 
