@@ -1,0 +1,1 @@
+KERNEL=="card*", SUBSYSTEM=="drm", ATTRS{vendor}=="0x1002", SYMLINK+="dri/amd-igpu"

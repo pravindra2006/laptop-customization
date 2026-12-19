@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "pravindra.gpu",
+  "name": "GPU Switch",
+  "version": "1.0.0",
+  "author": "pravindra",
+  "description": "Toggle the NVIDIA dGPU on/off live via supergfxctl",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "GpuWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "GPU Switch",
+    "description": "Toggle the NVIDIA dGPU on/off without rebooting",
+    "category": "System",
+    "allowMultiple": false
+  }
+}

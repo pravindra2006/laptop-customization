@@ -37,7 +37,19 @@ chmod +x install.sh
 ./install.sh --cleanup
 ```
 
-Existing `~/.config/omarchy/shell.json`, `~/.config/omarchy/shell.toml`, `~/.config/hypr/looknfeel.lua`, and `~/.config/kitty/kitty.conf` files are automatically backed up with a timestamp before applying.
+Existing `~/.config/omarchy/shell.json`, `~/.config/omarchy/shell.toml`, `~/.config/hypr/looknfeel.lua`, `~/.config/kitty/kitty.conf`, and (when `/dev/dri/amd-igpu` exists) `~/.config/uwsm/env-hyprland` files are automatically backed up with a timestamp before applying.
+
+## Live NVIDIA dGPU Toggle (`pravindra.gpu`)
+
+To power off the NVIDIA dGPU live without rebooting via the `GPU Switch` bar widget (`omarchy/plugins/pravindra.gpu/`) and `bin/gpu-toggle` (`supergfxctl`), Hyprland must bind only to the AMD iGPU using `uwsm/env-hyprland` (`AQ_DRM_DEVICES=/dev/dri/amd-igpu`) backed by `udev/61-amd-igpu.rules`:
+
+```bash
+sudo cp udev/61-amd-igpu.rules /etc/udev/rules.d/61-amd-igpu.rules
+sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=drm
+./install.sh
+```
+
+Log out and back in once after installing `uwsm/env-hyprland` so Hyprland picks up `AQ_DRM_DEVICES=/dev/dri/amd-igpu`.
 
 ## File Manager Fix & Rclone Cleanup
 

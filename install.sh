@@ -208,9 +208,17 @@ for plugin_dir in "$REPO_DIR"/omarchy/plugins/*/; do
   cp -r "$plugin_dir" "$HOME/.config/omarchy/plugins/$plugin_name"
 done
 
-for script in waybar-refresh-rate omarchy-fan-control asus-fan-hardware-helper omarchy-gpu-toggle omarchy-keyboard-backlight omarchy-window-opacity; do
+for script in waybar-refresh-rate omarchy-fan-control asus-fan-hardware-helper omarchy-gpu-toggle gpu-toggle omarchy-keyboard-backlight omarchy-window-opacity; do
   install -m 0755 "$REPO_DIR/bin/$script" "$HOME/.local/bin/$script"
 done
+
+if [[ -e /dev/dri/amd-igpu ]]; then
+  mkdir -p "$HOME/.config/uwsm"
+  backup_if_exists "$HOME/.config/uwsm/env-hyprland"
+  cp "$REPO_DIR/uwsm/env-hyprland" "$HOME/.config/uwsm/env-hyprland"
+else
+  echo "Skipping ~/.config/uwsm/env-hyprland: /dev/dri/amd-igpu not found. Install udev/61-amd-igpu.rules first to enable live dGPU power-off." >&2
+fi
 
 if [[ "$WITH_AUDIO" == true ]]; then
   mkdir -p "$HOME/.config/pipewire/omarchy-speaker-tuning.conf.d" "$HOME/.config/systemd/user"

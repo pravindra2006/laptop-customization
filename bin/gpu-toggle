@@ -1,0 +1,49 @@
+#!/bin/bash
+# Toggle the NVIDIA dGPU on/off live via supergfxctl (Integrated <-> Hybrid), no reboot.
+# Usage: gpu-toggle [on|off|status]
+
+set -u
+
+current=$(supergfxctl -g 2>/dev/null)
+
+case "${1:-toggle}" in
+  status) echo "$current"; supergfxctl -S 2>/dev/null; exit 0 ;;
+  on) target=Hybrid ;;
+  off) target=Integrated ;;
+  *) [[ $current == Integrated ]] && target=Hybrid || target=Integrated ;;
+esac
+
+if [[ $current == "$target" ]]; then
+  notify-send -a "GPU" "GPU already ${target}"
+  exit 0
+fi
+
+if [[ $target == Integrated ]] && command -v nvidia-smi >/dev/null; then
+  users=$(nvidia-smi --query-compute-apps=process_name --format=csv,noheader 2>/dev/null | sort -u | paste -sd, -)
+  if [[ -n $users ]]; then
+    notify-send -u critical -a "GPU" "GPU busy" "Close these first: $users"
+    exit 1
+  fi
+fi
+
+notify-send -a "GPU" "Switching GPU to ${target}…"
+if out=$(supergfxctl -m "$target" 2>&1); then
+  sleep 2
+  now=$(supergfxctl -g 2>/dev/null)
+  if [[ $now == "$target" ]]; then
+    [[ $target == Hybrid ]] && msg="NVIDIA GPU ON" || msg="NVIDIA GPU OFF"
+    notify-send -a "GPU" "$msg" "$(supergfxctl -S 2>/dev/null)"
+  else
+    hint="Mode is still $now. Check: journalctl -u supergfxd -b"
+    if [[ $target == Integrated ]] && [[ -z ${AQ_DRM_DEVICES:-} ]]; then
+      hint="Hyprland is holding the NVIDIA card. Log out and back in once (AQ_DRM_DEVICES fix), then try again."
+    fi
+    notify-send -u critical -a "GPU" "GPU switch failed" "$hint"
+    echo "$hint" >&2
+    exit 1
+  fi
+else
+  notify-send -u critical -a "GPU" "GPU switch failed" "$out"
+  echo "$out" >&2
+  exit 1
+fi
