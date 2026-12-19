@@ -103,6 +103,7 @@ hl.curve("iosPopIn", { type = "bezier", points = { { 0.05, 0.95 }, { 0.15, 1.08 
 hl.curve("glassClose", { type = "bezier", points = { { 0.22, 1.0 }, { 0.36, 1.0 } } })
 hl.curve("iosFluid", { type = "bezier", points = { { 0.16, 1.0 }, { 0.3, 1.0 } } })
 hl.curve("iosFluidMove", { type = "bezier", points = { { 0.18, 1.0 }, { 0.32, 1.0 } } })
+hl.curve("workspaceSpring", { type = "spring", mass = 1, stiffness = 320, dampening = 29 })
 
 -- Global & Window Animations
 hl.animation({ leaf = "global", enabled = true, speed = 5, bezier = "iosFluid" })
@@ -115,11 +116,11 @@ hl.animation({ leaf = "fadeOut", enabled = true, speed = 3.6, bezier = "glassClo
 hl.animation({ leaf = "fade", enabled = true, speed = 3.5, bezier = "iosFluid" })
 
 -- ============================================================================
--- THE BEST WORKSPACE TRANSITION: BOLD FULL-SCREEN SLIDE WITH SPRING OVERSHOOT
+-- MINIMAL & FLUID WORKSPACE TRANSITION: REAL SPRING PHYSICS + SLIDE
 -- ============================================================================
-hl.animation({ leaf = "workspaces", enabled = true, speed = 5.2, bezier = "snappySpring", style = "slide" })
-hl.animation({ leaf = "workspacesIn", enabled = true, speed = 5.2, bezier = "ultimateBounce", style = "slide" })
-hl.animation({ leaf = "workspacesOut", enabled = true, speed = 4.8, bezier = "snappySpring", style = "slide" })
+hl.animation({ leaf = "workspaces", enabled = true, speed = 4.5, spring = "workspaceSpring", style = "slide" })
+hl.animation({ leaf = "workspacesIn", enabled = true, speed = 4.5, spring = "workspaceSpring", style = "slide" })
+hl.animation({ leaf = "workspacesOut", enabled = true, speed = 4.5, spring = "workspaceSpring", style = "slide" })
 
 -- Smooth vertical slide sheet for minimized windows / scratchpad stack
 hl.animation({ leaf = "specialWorkspace", enabled = true, speed = 4.8, bezier = "iosSpring", style = "slidevert" })
