@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "pravindra.screen-time",
+  "name": "Screen Time",
+  "version": "1.0.0",
+  "author": "pravindra",
+  "description": "Live and historical screen time dashboard showing today, daily history, 24h activity, and monthly summaries",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "ScreenTimeWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Screen Time",
+    "description": "Track today's and historical screen time across days, weeks, and months",
+    "category": "System",
+    "allowMultiple": false,
+    "defaultSection": "centerEnd"
+  }
+}

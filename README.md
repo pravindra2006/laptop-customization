@@ -11,7 +11,7 @@
 | Hyprland | Active `0.56.x` Wayland session with `~/.config/hypr/hyprland.lua` requiring `hypr.looknfeel` |
 | Display | `eDP-1` at `1920x1080` (`60Hz` / `144Hz`) |
 | Hardware Interfaces | `/sys/class/hwmon/*` (`asus`, `asus_custom_fan_curve`), `/sys/class/leds/asus::kbd_backlight` |
-| CLI Dependencies | `jq`, `wpctl`, `brightnessctl`, `powerprofilesctl`, `supergfxctl` |
+| CLI Dependencies | `jq`, `wpctl`, `brightnessctl`, `powerprofilesctl`, `supergfxctl`, `python3` |
 | Audio (`--with-audio`) | PipeWire sink `alsa_output.pci-0000_05_00.6.analog-stereo` (Realtek ALC256) |
 
 ## Usage
@@ -50,6 +50,14 @@ sudo udevadm control --reload-rules && sudo udevadm trigger --subsystem-match=dr
 ```
 
 Log out and back in once after installing `uwsm/env-hyprland` so Hyprland picks up `AQ_DRM_DEVICES=/dev/dri/amd-igpu`.
+
+## Screen Time (`pravindra.screen-time`)
+
+Liquid Glass bar widget (`omarchy/plugins/pravindra.screen-time/`), live tracker CLI (`bin/screen-time`), and systemd user daemon (`systemd/user/screen-time.service`) that track active unlocked screen-on time while automatically reconstructing historical usage across past boots from `systemd-logind`, sleep/suspend, RTC-corrected `systemd-timesyncd`, and Omarchy lock/idle journal events:
+
+- **Today / Day View**: Live ticking session counter, 24-hour activity chart (`00h–23h`), sessions timeline, and Prev/Next day navigation for any historical date.
+- **History**: Interactive 30-day bar chart (click any bar to inspect that day), month filter pills, and scrollable daily history.
+- **All-Time**: Grand totals, current/best streaks, `Mon–Sun` weekday average chart, and monthly archive cards.
 
 ## File Manager Fix & Rclone Cleanup
 

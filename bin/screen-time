@@ -1,0 +1,1043 @@
+#!/usr/bin/env python3
+"""
+Screen Time tracker, historical journal reconstructor, and fast SQLite query CLI
+for Omarchy (`pravindra.screen-time`).
+"""
+
+import argparse
+import fcntl
+import getpass
+import hashlib
+import json
+import os
+import re
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import time
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+DATA_DIR = Path.home() / ".local" / "share" / "screen-time"
+DB_PATH = DATA_DIR / "screen_time.db"
+LOCK_PATH = DATA_DIR / "daemon.lock"
+TICK_SECONDS = 5.0
+FLUSH_EVERY_TICKS = 3  # persist active session / heartbeat every ~15s (or immediately on transition)
+
+
+def ensure_db() -> sqlite3.Connection:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(DB_PATH), timeout=10.0)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sessions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            boot_id TEXT NOT NULL,
+            start_ts REAL NOT NULL,
+            end_ts REAL NOT NULL,
+            source TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_sessions_range ON sessions(start_ts, end_ts)"
+    )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS meta (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        )
+        """
+    )
+    conn.commit()
+    return conn
+
+
+def get_meta(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+    row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES(?, ?) "
+        "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
+    )
+
+
+def current_boot_id() -> str:
+    try:
+        return Path("/proc/sys/kernel/random/boot_id").read_text().strip().replace("-", "")
+    except Exception:
+        return "unknown"
+
+
+def discover_wayland_display() -> str:
+    wd = os.environ.get("WAYLAND_DISPLAY", "")
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    if wd:
+        cand = wd if wd.startswith("/") else os.path.join(runtime, wd)
+        if os.path.exists(cand):
+            return wd
+    try:
+        socks = sorted(
+            Path(runtime).glob("wayland-[0-9]*"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for p in socks:
+            if not p.name.endswith(".lock"):
+                return p.name
+    except Exception:
+        pass
+    return wd
+
+
+def omarchy_shell_ipc(target: str, method: str, timeout: float = 1.0) -> str | None:
+    omarchy_path = os.environ.get("OMARCHY_PATH", "/usr/share/omarchy")
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    wd = discover_wayland_display()
+    seed = f"{omarchy_path}/shell\n{wd}".encode("utf-8")
+    sock_id = hashlib.md5(seed).hexdigest()[:16]
+    sock_path = os.path.join(runtime, f"omarchy-shell-{sock_id}.sock")
+    if not os.path.exists(sock_path):
+        return None
+    payload = f"{target}\x1f{method}\x1e".encode("utf-8")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(timeout)
+            s.connect(sock_path)
+            s.sendall(payload)
+            chunks = []
+            while True:
+                data = s.recv(4096)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\x1e" in data:
+                    break
+        reply = b"".join(chunks).decode("utf-8", "replace")
+        if reply.startswith("OK\x1f") and "\x1e" in reply:
+            out = reply[3 : reply.index("\x1e")].rstrip("\n")
+            return out
+    except Exception:
+        return None
+    return None
+
+
+def hyprland_dpms_on() -> bool:
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "")
+    if not sig:
+        hypr_dir = Path(runtime) / "hypr"
+        if hypr_dir.is_dir():
+            cands = sorted(
+                [p for p in hypr_dir.iterdir() if p.is_dir() and (p / ".socket.sock").exists()],
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            if cands:
+                sig = cands[0].name
+    if not sig:
+        return True
+    sock_path = os.path.join(runtime, "hypr", sig, ".socket.sock")
+    if not os.path.exists(sock_path):
+        return True
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.6)
+            s.connect(sock_path)
+            s.sendall(b"j/monitors")
+            chunks = []
+            while True:
+                data = s.recv(8192)
+                if not data:
+                    break
+                chunks.append(data)
+        monitors = json.loads(b"".join(chunks).decode("utf-8", "replace"))
+        if isinstance(monitors, list) and monitors:
+            for m in monitors:
+                if not m.get("disabled", False) and m.get("dpmsStatus", True):
+                    return True
+            return False
+    except Exception:
+        return True
+    return True
+
+
+def check_live_state() -> tuple[bool, bool, bool, bool]:
+    """Return (active, locked, idle, dpms_on)."""
+    locked = False
+    idle = False
+
+    lock_res = omarchy_shell_ipc("lock", "isLocked")
+    if lock_res is not None:
+        locked = lock_res.strip().lower() == "true"
+    else:
+        try:
+            out = subprocess.check_output(
+                ["loginctl", "show-session", "auto", "-p", "LockedHint", "--value"],
+                text=True,
+                timeout=1.0,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            locked = out.lower() == "yes"
+        except Exception:
+            locked = False
+
+    idle_res = omarchy_shell_ipc("idle", "status")
+    if idle_res:
+        try:
+            st = json.loads(idle_res)
+            idle = bool(st.get("idle", False))
+        except Exception:
+            idle = False
+
+    dpms_on = hyprland_dpms_on()
+    active = (not locked) and (not idle) and dpms_on
+    return active, locked, idle, dpms_on
+
+
+def subtract_intervals(
+    intervals: list[tuple[float, float]], blockers: list[tuple[float, float]]
+) -> list[tuple[float, float]]:
+    """Subtract sorted/unsorted blocker intervals from candidate intervals."""
+    if not intervals or not blockers:
+        return intervals
+    merged_blockers: list[tuple[float, float]] = []
+    for bs, be in sorted(blockers):
+        if be <= bs:
+            continue
+        if merged_blockers and bs <= merged_blockers[-1][1]:
+            merged_blockers[-1] = (merged_blockers[-1][0], max(merged_blockers[-1][1], be))
+        else:
+            merged_blockers.append((bs, be))
+
+    out: list[tuple[float, float]] = []
+    for s, e in intervals:
+        if e <= s:
+            continue
+        cur = s
+        for bs, be in merged_blockers:
+            if be <= cur:
+                continue
+            if bs >= e:
+                break
+            if bs > cur:
+                out.append((cur, min(e, bs)))
+            cur = max(cur, be)
+            if cur >= e:
+                break
+        if cur < e:
+            out.append((cur, e))
+    return out
+
+
+def reconstruct_journal_intervals(now_ts: float) -> list[tuple[str, float, float]]:
+    """Reconstruct historical screen-on & unlocked intervals from systemd journal."""
+    try:
+        boots_raw = subprocess.check_output(
+            ["journalctl", "--list-boots", "--no-pager"],
+            text=True,
+            stderr=subprocess.DEVNULL,
+        ).splitlines()
+    except Exception:
+        return []
+
+    boot_order: list[tuple[int, str, float, float]] = []
+    for line in boots_raw:
+        m = re.match(
+            r"^\s*(-?\d+)\s+([0-9a-f]{32})\s+\S+\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+\S+\s+\S+\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})\s+\S+",
+            line,
+        )
+        if m:
+            idx = int(m.group(1))
+            bid = m.group(2)
+            t0 = datetime.strptime(m.group(3), "%Y-%m-%d %H:%M:%S").timestamp()
+            t1 = datetime.strptime(m.group(4), "%Y-%m-%d %H:%M:%S").timestamp()
+            boot_order.append((idx, bid, t0, t1))
+
+    events_by_boot: dict[str, list[tuple[float, float, str]]] = defaultdict(list)
+
+    def feed(cmd: list[str]) -> None:
+        try:
+            p = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True
+            )
+        except Exception:
+            return
+        assert p.stdout is not None
+        for line in p.stdout:
+            try:
+                o = json.loads(line)
+            except Exception:
+                continue
+            bid = o.get("_BOOT_ID")
+            rt = o.get("__REALTIME_TIMESTAMP")
+            mt = o.get("__MONOTONIC_TIMESTAMP")
+            if not bid or not rt or not mt:
+                continue
+            msg = o.get("MESSAGE", "")
+            if isinstance(msg, list):
+                msg = bytes(msg).decode("utf-8", "replace")
+            events_by_boot[bid].append((int(mt) / 1e6, int(rt) / 1e6, str(msg)))
+        p.wait()
+
+    feed(
+        [
+            "journalctl",
+            "--no-pager",
+            "-o",
+            "json",
+            "-u",
+            "systemd-logind",
+            "-u",
+            "systemd-sleep",
+            "-u",
+            "systemd-suspend.service",
+            "-u",
+            "systemd-timesyncd",
+        ]
+    )
+    feed(["journalctl", "--no-pager", "-o", "json", "-g", "omarchy (lock|idle)"])
+
+    user = os.environ.get("USER") or os.environ.get("LOGNAME") or getpass.getuser()
+    session_start_re = re.compile(
+        rf"^New session '([^']+)' of user '{re.escape(user)}' with class 'user'"
+    )
+    session_end_re = re.compile(
+        r"^(?:Session (\S+) logged out|Removed session (\S+))\."
+    )
+
+    cur_bid = current_boot_id()
+    all_intervals: list[tuple[str, float, float]] = []
+
+    for idx, bid, b_start, b_end in boot_order:
+        evs = sorted(events_by_boot.get(bid, []), key=lambda x: x[0])
+        if not evs:
+            continue
+
+        # Correct pre-NTP RTC clock skew (e.g., Windows dual-boot RTC set to local IST)
+        corrected = [e[1] for e in evs]
+        for k in range(len(evs) - 1, 0, -1):
+            mt1, _, m1 = evs[k - 1]
+            mt2, _, m2 = evs[k]
+            is_sync = (
+                "Initial clock synchronization" in m2
+                or "System clock synchronized" in m2
+            )
+            d_mt = mt2 - mt1
+            d_rt = corrected[k] - corrected[k - 1]
+            if is_sync or (
+                d_mt < 180
+                and abs(d_rt - d_mt) > 120
+                and "suspend" not in m1.lower()
+                and "suspend" not in m2.lower()
+            ):
+                shift = (corrected[k] - d_mt) - corrected[k - 1]
+                if abs(shift) > 60:
+                    for j in range(k):
+                        corrected[j] += shift
+
+        # Verify monotonic sanity after correction
+        if corrected[-1] < corrected[0] - 60:
+            continue
+
+        sessions: set[str] = set()
+        lid_closed = False
+        suspended = False
+        locked = False
+        idle = False
+        shutting_down = False
+
+        def is_active() -> bool:
+            return (
+                len(sessions) > 0
+                and not lid_closed
+                and not suspended
+                and not locked
+                and not idle
+                and not shutting_down
+            )
+
+        active_start: tuple[float, float] | None = None
+
+        def close_interval(end_ts: float, end_mt: float | None) -> None:
+            nonlocal active_start
+            if active_start is None:
+                return
+            s_ts, s_mt = active_start
+            dur = end_ts - s_ts
+            if end_mt is not None:
+                mt_dur = end_mt - s_mt
+                if mt_dur < 0:
+                    active_start = None
+                    return
+                if dur > mt_dur + 30:
+                    dur = mt_dur
+            if dur >= 1.0:
+                all_intervals.append((bid, s_ts, min(s_ts + dur, now_ts)))
+            active_start = None
+
+        for i, (mt, _, msg) in enumerate(evs):
+            ts = corrected[i]
+            was_active = is_active()
+
+            ms = session_start_re.match(msg)
+            if ms:
+                sessions.add(ms.group(1))
+            ms2 = session_end_re.match(msg)
+            if ms2:
+                sid = ms2.group(1) or ms2.group(2)
+                if sid:
+                    sessions.discard(sid)
+
+            if msg == "Lid closed.":
+                lid_closed = True
+            elif msg == "Lid opened.":
+                lid_closed = False
+            elif msg in ("Suspending...", "Performing sleep operation 'suspend'..."):
+                suspended = True
+            elif msg in (
+                "Operation 'suspend' finished.",
+                "Operation 'suspend-then-hibernate' finished.",
+                "System returned from sleep operation 'suspend'.",
+            ):
+                suspended = False
+            elif msg in ("System is powering down.", "System is rebooting."):
+                shutting_down = True
+            elif "omarchy lock " in msg:
+                if (
+                    "lock-requested" in msg
+                    or "session-locked=true" in msg
+                    or "secure=true" in msg
+                ):
+                    locked = True
+                elif "unlocked" in msg or "session-locked=false" in msg:
+                    locked = False
+            elif "omarchy idle " in msg:
+                if "idle-monitor: idle" in msg:
+                    idle = True
+                elif (
+                    "idle-monitor: active" in msg
+                    or "idle-cycle-cancel: stay-awake" in msg
+                    or "stay-awake: enabled" in msg
+                ):
+                    idle = False
+                elif "service-ready" in msg:
+                    locked = False
+                    idle = False
+
+            now_active = is_active()
+            if not was_active and now_active:
+                active_start = (ts, mt)
+            elif was_active and not now_active:
+                close_interval(ts, mt)
+
+        if is_active() and active_start is not None:
+            if bid == cur_bid or idx == 0:
+                close_interval(now_ts, None)
+            else:
+                # For completed past boots, prefer boot last-entry if monotonic & close
+                end_ts = corrected[-1]
+                if b_end >= b_start and b_end >= corrected[-1]:
+                    # Only extend up to b_end if reasonable (avoid bogus non-NTP tail)
+                    if b_end - corrected[-1] <= 12 * 3600:
+                        end_ts = b_end
+                close_interval(end_ts, None)
+
+    return all_intervals
+
+
+def sync_history(conn: sqlite3.Connection) -> dict:
+    now_ts = time.time()
+    intervals = reconstruct_journal_intervals(now_ts)
+
+    # Read existing live intervals so journal backfill never overlaps live data
+    live_rows = conn.execute(
+        "SELECT start_ts, end_ts FROM sessions WHERE source = 'live' ORDER BY start_ts"
+    ).fetchall()
+    live_blockers = [(float(r[0]), float(r[1])) for r in live_rows]
+
+    by_boot: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for bid, s, e in intervals:
+        by_boot[bid].append((s, e))
+
+    final_journal: list[tuple[str, float, float, str]] = []
+    for bid, cand in by_boot.items():
+        clean = subtract_intervals(cand, live_blockers)
+        for s, e in clean:
+            if e - s >= 1.0:
+                final_journal.append((bid, s, e, "journal"))
+
+    with conn:
+        conn.execute("DELETE FROM sessions WHERE source = 'journal'")
+        conn.executemany(
+            "INSERT INTO sessions(boot_id, start_ts, end_ts, source) VALUES(?, ?, ?, ?)",
+            final_journal,
+        )
+        set_meta(conn, "last_sync_ts", str(now_ts))
+
+    return {
+        "ok": True,
+        "syncedAt": now_ts,
+        "journalIntervals": len(final_journal),
+        "liveIntervals": len(live_rows),
+    }
+
+
+def split_interval_by_day(
+    start_ts: float, end_ts: float
+) -> list[tuple[str, float, float]]:
+    out = []
+    cur = start_ts
+    while cur < end_ts:
+        dt = datetime.fromtimestamp(cur)
+        nxt = datetime(dt.year, dt.month, dt.day) + timedelta(days=1)
+        seg_end = min(end_ts, nxt.timestamp())
+        if seg_end > cur:
+            out.append((dt.strftime("%Y-%m-%d"), cur, seg_end))
+        cur = seg_end
+    return out
+
+
+def format_duration_short(sec: float) -> str:
+    s = max(0, int(round(sec)))
+    h = s // 3600
+    m = (s % 3600) // 60
+    if h > 0:
+        return f"{h}h {m:02d}m"
+    if m > 0:
+        return f"{m}m"
+    return f"{s}s" if s > 0 else "0m"
+
+
+def build_status(conn: sqlite3.Connection, selected_day: str | None = None) -> dict:
+    # Auto-sync once if database has never been synced
+    if not get_meta(conn, "last_sync_ts"):
+        sync_history(conn)
+
+    now_ts = time.time()
+    today_dt = datetime.fromtimestamp(now_ts)
+    today_date = today_dt.date()
+    today_key = today_date.strftime("%Y-%m-%d")
+    yesterday_key = (today_date - timedelta(days=1)).strftime("%Y-%m-%d")
+
+    target_day = selected_day if selected_day else today_key
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", target_day):
+        target_day = today_key
+
+    rows = conn.execute(
+        "SELECT id, boot_id, start_ts, end_ts, source FROM sessions ORDER BY start_ts ASC"
+    ).fetchall()
+
+    # Check live daemon status
+    daemon_alive = False
+    try:
+        with open(LOCK_PATH, "a+") as lf:
+            try:
+                fcntl.flock(lf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+                daemon_alive = False
+            except BlockingIOError:
+                daemon_alive = True
+    except Exception:
+        daemon_alive = False
+
+    last_hb = float(get_meta(conn, "last_heartbeat_ts", "0") or 0)
+    is_tracking = daemon_alive and (now_ts - last_hb < 45.0)
+    is_locked = get_meta(conn, "state_locked", "0") == "1"
+    is_idle = get_meta(conn, "state_idle", "0") == "1"
+    dpms_on = get_meta(conn, "state_dpms_on", "1") == "1"
+    active_sid = get_meta(conn, "active_session_id", "")
+
+    daily_sec: dict[str, float] = defaultdict(float)
+    daily_sessions: dict[str, list[dict]] = defaultdict(list)
+
+    current_session_sec = 0.0
+
+    for row_id, _bid, s_ts, e_ts, source in rows:
+        s = float(s_ts)
+        e = float(e_ts)
+        # If this is the live active session and daemon updated recently, extend to now
+        is_live_open = (
+            source == "live"
+            and active_sid
+            and str(row_id) == active_sid
+            and is_tracking
+            and not is_locked
+            and not is_idle
+            and dpms_on
+        )
+        if is_live_open:
+            e = max(e, now_ts)
+
+        if e <= s:
+            continue
+
+        for dkey, seg_s, seg_e in split_interval_by_day(s, e):
+            dur = seg_e - seg_s
+            daily_sec[dkey] += dur
+            live_here = bool(is_live_open and dkey == today_key)
+            # Merge adjacent micro-gaps (< 90s) including journal -> live handoff
+            dlist = daily_sessions[dkey]
+            if (
+                dlist
+                and not dlist[-1]["live"]
+                and seg_s - dlist[-1]["_endTs"] <= 90.0
+            ):
+                dlist[-1]["_endTs"] = seg_e
+                dlist[-1]["sec"] += dur
+                if live_here:
+                    dlist[-1]["live"] = True
+                    dlist[-1]["end"] = "Now"
+                    current_session_sec = dlist[-1]["sec"]
+                else:
+                    dlist[-1]["end"] = datetime.fromtimestamp(seg_e).strftime("%H:%M")
+            else:
+                if live_here:
+                    current_session_sec = dur
+                dlist.append(
+                    {
+                        "_startTs": seg_s,
+                        "_endTs": seg_e,
+                        "start": datetime.fromtimestamp(seg_s).strftime("%H:%M"),
+                        "end": "Now"
+                        if live_here
+                        else datetime.fromtimestamp(seg_e).strftime("%H:%M"),
+                        "sec": dur,
+                        "live": live_here,
+                        "source": source,
+                    }
+                )
+
+    # Ensure today is always represented even if 0s
+    if today_key not in daily_sec:
+        daily_sec[today_key] = 0.0
+
+    today_sec = int(round(daily_sec.get(today_key, 0.0)))
+    yesterday_sec = int(round(daily_sec.get(yesterday_key, 0.0)))
+
+    # 7-day and 30-day windows (including today)
+    week7_total = 0.0
+    week7_active_days = 0
+    for i in range(7):
+        dk = (today_date - timedelta(days=i)).strftime("%Y-%m-%d")
+        val = daily_sec.get(dk, 0.0)
+        week7_total += val
+        if val > 0:
+            week7_active_days += 1
+
+    month30_total = 0.0
+    month30_active_days = 0
+    for i in range(30):
+        dk = (today_date - timedelta(days=i)).strftime("%Y-%m-%d")
+        val = daily_sec.get(dk, 0.0)
+        month30_total += val
+        if val > 0:
+            month30_active_days += 1
+
+    all_time_sec = sum(daily_sec.values())
+    active_day_keys = [k for k, v in daily_sec.items() if v > 0]
+    total_days_tracked = len(active_day_keys)
+
+    peak_key = max(daily_sec.keys(), key=lambda k: daily_sec[k]) if daily_sec else today_key
+    peak_sec = int(round(daily_sec.get(peak_key, 0.0)))
+    peak_dt = datetime.strptime(peak_key, "%Y-%m-%d")
+
+    # Consecutive active-day streak ending today (or yesterday if today is 0)
+    streak = 0
+    cursor = today_date if daily_sec.get(today_key, 0.0) > 0 else (today_date - timedelta(days=1))
+    while daily_sec.get(cursor.strftime("%Y-%m-%d"), 0.0) > 0:
+        streak += 1
+        cursor -= timedelta(days=1)
+
+    # Longest streak & weekday pattern across all tracked days
+    longest_streak = 0
+    if active_day_keys:
+        sorted_active_dates = sorted(
+            datetime.strptime(k, "%Y-%m-%d").date() for k in active_day_keys
+        )
+        run = 0
+        prev_d = None
+        for d in sorted_active_dates:
+            if prev_d is not None and (d - prev_d).days == 1:
+                run += 1
+            else:
+                run = 1
+            if run > longest_streak:
+                longest_streak = run
+            prev_d = d
+        first_day_label = sorted_active_dates[0].strftime("%b %d, %Y")
+    else:
+        first_day_label = today_date.strftime("%b %d, %Y")
+
+    wd_sums = [0.0] * 7
+    wd_counts = [0] * 7
+    for k in active_day_keys:
+        wd = datetime.strptime(k, "%Y-%m-%d").weekday()
+        wd_sums[wd] += daily_sec[k]
+        wd_counts[wd] += 1
+    wd_names = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+    weekday_stats = [
+        {
+            "label": wd_names[i],
+            "avgSec": int(round(wd_sums[i] / wd_counts[i])) if wd_counts[i] > 0 else 0,
+            "totalSec": int(round(wd_sums[i])),
+            "days": wd_counts[i],
+        }
+        for i in range(7)
+    ]
+
+    # Monthly aggregates (newest first)
+    month_buckets: dict[str, dict] = {}
+    for k, sec in daily_sec.items():
+        if sec <= 0 and k != today_key:
+            continue
+        mk = k[:7]
+        if mk not in month_buckets:
+            mdt = datetime.strptime(mk + "-01", "%Y-%m-%d")
+            month_buckets[mk] = {
+                "monthKey": mk,
+                "label": mdt.strftime("%b %Y"),
+                "shortLabel": mdt.strftime("%b"),
+                "totalSec": 0.0,
+                "activeDays": 0,
+                "peakSec": 0.0,
+            }
+        month_buckets[mk]["totalSec"] += sec
+        if sec > 0:
+            month_buckets[mk]["activeDays"] += 1
+        if sec > month_buckets[mk]["peakSec"]:
+            month_buckets[mk]["peakSec"] = sec
+
+    months_list = []
+    for mk in sorted(month_buckets.keys(), reverse=True):
+        b = month_buckets[mk]
+        tot = int(round(b["totalSec"]))
+        ad = b["activeDays"]
+        months_list.append(
+            {
+                "monthKey": mk,
+                "label": b["label"],
+                "shortLabel": b["shortLabel"],
+                "totalSec": tot,
+                "activeDays": ad,
+                "avgSec": int(round(tot / ad)) if ad > 0 else 0,
+                "peakSec": int(round(b["peakSec"])),
+            }
+        )
+
+    # Full days list (newest first, including today and every tracked day)
+    sorted_days = sorted(
+        [k for k, v in daily_sec.items() if v > 0 or k == today_key],
+        reverse=True,
+    )
+    days_list = []
+    for dk in sorted_days:
+        dt = datetime.strptime(dk, "%Y-%m-%d")
+        sec = int(round(daily_sec[dk]))
+        sess = daily_sessions.get(dk, [])
+        if dk == today_key:
+            rel_label = "Today"
+        elif dk == yesterday_key:
+            rel_label = "Yesterday"
+        else:
+            rel_label = dt.strftime("%b %d")
+        days_list.append(
+            {
+                "date": dk,
+                "label": rel_label,
+                "shortLabel": dt.strftime("%b %d"),
+                "weekday": dt.strftime("%a"),
+                "monthKey": dk[:7],
+                "sec": sec,
+                "sessionCount": len(sess),
+                "firstSeen": sess[0]["start"] if sess else "—",
+                "lastSeen": sess[-1]["end"] if sess else "—",
+            }
+        )
+
+    # Selected day detailed breakdown (24-hour distribution + sessions)
+    sel_dt = datetime.strptime(target_day, "%Y-%m-%d")
+    sel_raw_sessions = daily_sessions.get(target_day, [])
+    hourly_sec = [0.0] * 24
+    day_midnight = datetime(sel_dt.year, sel_dt.month, sel_dt.day).timestamp()
+
+    clean_sessions = []
+    longest_sec = 0.0
+    for s_item in sel_raw_sessions:
+        dur = float(s_item["sec"])
+        if dur > longest_sec:
+            longest_sec = dur
+        clean_sessions.append(
+            {
+                "start": s_item["start"],
+                "end": s_item["end"],
+                "sec": int(round(dur)),
+                "live": bool(s_item["live"]),
+                "source": s_item["source"],
+            }
+        )
+        # Distribute into 24 hour buckets
+        cs = s_item["_startTs"]
+        ce = s_item["_endTs"]
+        for hr in range(24):
+            hs = day_midnight + hr * 3600.0
+            he = hs + 3600.0
+            overlap = min(ce, he) - max(cs, hs)
+            if overlap > 0:
+                hourly_sec[hr] += overlap
+
+    if target_day == today_key:
+        sel_label = "Today"
+    elif target_day == yesterday_key:
+        sel_label = "Yesterday"
+    else:
+        sel_label = sel_dt.strftime("%b %d, %Y")
+
+    selected_detail = {
+        "date": target_day,
+        "label": sel_label,
+        "fullLabel": sel_dt.strftime("%a, %b %d, %Y"),
+        "isToday": target_day == today_key,
+        "totalSec": int(round(daily_sec.get(target_day, 0.0))),
+        "sessionCount": len(clean_sessions),
+        "firstSeen": clean_sessions[0]["start"] if clean_sessions else "—",
+        "lastSeen": (
+            "Active now"
+            if clean_sessions and clean_sessions[-1]["live"]
+            else (clean_sessions[-1]["end"] if clean_sessions else "—")
+        ),
+        "longestSessionSec": int(round(longest_sec)),
+        "hourlySec": [int(round(x)) for x in hourly_sec],
+        "sessions": clean_sessions,
+    }
+
+    # Continuous calendar series for last 30 days (including 0-day gaps for accurate bar chart spacing!)
+    chart30 = []
+    for i in range(29, -1, -1):
+        d = today_date - timedelta(days=i)
+        dk = d.strftime("%Y-%m-%d")
+        chart30.append(
+            {
+                "date": dk,
+                "dayNum": str(d.day),
+                "weekday": d.strftime("%a")[:2],
+                "label": "Today" if dk == today_key else d.strftime("%b %d"),
+                "sec": int(round(daily_sec.get(dk, 0.0))),
+                "isToday": dk == today_key,
+            }
+        )
+
+    return {
+        "nowTs": int(now_ts),
+        "todayKey": today_key,
+        "yesterdayKey": yesterday_key,
+        "selectedDay": target_day,
+        "daemonAlive": daemon_alive,
+        "isTracking": is_tracking,
+        "isLocked": is_locked,
+        "isIdle": is_idle,
+        "dpmsOn": dpms_on,
+        "currentSessionSec": int(round(current_session_sec)),
+        "todaySec": today_sec,
+        "todayFormatted": format_duration_short(today_sec),
+        "yesterdaySec": yesterday_sec,
+        "week7TotalSec": int(round(week7_total)),
+        "week7AvgSec": int(round(week7_total / max(1, week7_active_days))),
+        "month30TotalSec": int(round(month30_total)),
+        "month30AvgSec": int(round(month30_total / max(1, month30_active_days))),
+        "allTimeSec": int(round(all_time_sec)),
+        "totalDaysTracked": total_days_tracked,
+        "overallAvgSec": int(round(all_time_sec / max(1, total_days_tracked))),
+        "firstDayLabel": first_day_label,
+        "streakDays": streak,
+        "longestStreakDays": longest_streak,
+        "weekdayStats": weekday_stats,
+        "peakDay": {
+            "date": peak_key,
+            "label": peak_dt.strftime("%b %d, %Y"),
+            "sec": peak_sec,
+        },
+        "chart30": chart30,
+        "selectedDayDetail": selected_detail,
+        "days": days_list,
+        "months": months_list,
+    }
+
+
+def run_daemon() -> int:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    lock_fh = open(LOCK_PATH, "a+")
+    try:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print("screen-time daemon already running", file=sys.stderr)
+        return 0
+
+    conn = ensure_db()
+
+    # Backfill / update historical gaps before live loop starts
+    try:
+        sync_history(conn)
+    except Exception as exc:
+        print(f"sync warning: {exc}", file=sys.stderr)
+
+    running = True
+
+    def handle_sig(_signum, _frame):
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, handle_sig)
+    signal.signal(signal.SIGINT, handle_sig)
+
+    boot_id = current_boot_id()
+    active_row_id: int | None = None
+    prev_wall = time.time()
+    prev_mono = time.monotonic()
+    tick_counter = 0
+
+    def open_live_session(ts: float) -> int:
+        with conn:
+            cur = conn.execute(
+                "INSERT INTO sessions(boot_id, start_ts, end_ts, source) VALUES(?, ?, ?, 'live')",
+                (boot_id, ts, ts),
+            )
+            rid = int(cur.lastrowid)
+            set_meta(conn, "active_session_id", str(rid))
+            return rid
+
+    def close_live_session(ts: float) -> None:
+        nonlocal active_row_id
+        if active_row_id is None:
+            return
+        with conn:
+            conn.execute(
+                "UPDATE sessions SET end_ts = MAX(start_ts, ?) WHERE id = ?",
+                (ts, active_row_id),
+            )
+            set_meta(conn, "active_session_id", "")
+        active_row_id = None
+
+    def update_live_session(ts: float) -> None:
+        if active_row_id is None:
+            return
+        with conn:
+            conn.execute(
+                "UPDATE sessions SET end_ts = MAX(start_ts, ?) WHERE id = ?",
+                (ts, active_row_id),
+            )
+
+    # Initial state check
+    active, locked, idle, dpms_on = check_live_state()
+    prev_state = (active, locked, idle, dpms_on)
+    with conn:
+        set_meta(conn, "last_heartbeat_ts", str(prev_wall))
+        set_meta(conn, "state_locked", "1" if locked else "0")
+        set_meta(conn, "state_idle", "1" if idle else "0")
+        set_meta(conn, "state_dpms_on", "1" if dpms_on else "0")
+        set_meta(conn, "active_session_id", "")
+    if active:
+        active_row_id = open_live_session(prev_wall)
+
+    try:
+        while running:
+            time.sleep(TICK_SECONDS)
+            if not running:
+                break
+
+            wall_now = time.time()
+            mono_now = time.monotonic()
+            d_wall = wall_now - prev_wall
+            d_mono = mono_now - prev_mono
+            tick_counter += 1
+
+            # Detect suspend/sleep gap (CLOCK_MONOTONIC freezes while suspended)
+            suspended_gap = (d_wall - d_mono > 12.0) or (d_wall > TICK_SECONDS * 4.5)
+            new_boot_id = current_boot_id()
+            if suspended_gap or new_boot_id != boot_id:
+                close_live_session(prev_wall)
+                boot_id = new_boot_id
+
+            active, locked, idle, dpms_on = check_live_state()
+            cur_state = (active, locked, idle, dpms_on)
+            state_changed = cur_state != prev_state
+
+            if active:
+                if active_row_id is None:
+                    active_row_id = open_live_session(wall_now)
+                elif tick_counter % FLUSH_EVERY_TICKS == 0:
+                    update_live_session(wall_now)
+            else:
+                if active_row_id is not None:
+                    close_live_session(wall_now)
+
+            if state_changed or (tick_counter % FLUSH_EVERY_TICKS == 0):
+                with conn:
+                    set_meta(conn, "last_heartbeat_ts", str(wall_now))
+                    if state_changed:
+                        set_meta(conn, "state_locked", "1" if locked else "0")
+                        set_meta(conn, "state_idle", "1" if idle else "0")
+                        set_meta(conn, "state_dpms_on", "1" if dpms_on else "0")
+
+            prev_state = cur_state
+            prev_wall = wall_now
+            prev_mono = mono_now
+    finally:
+        close_live_session(time.time())
+        with conn:
+            set_meta(conn, "last_heartbeat_ts", str(time.time()))
+        conn.close()
+        try:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+        except Exception:
+            pass
+        lock_fh.close()
+
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="screen-time")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p_status = sub.add_parser("status", help="Output screen time JSON summary")
+    p_status.add_argument("--day", default=None, help="YYYY-MM-DD selected day")
+
+    sub.add_parser("sync", help="Re-sync historical journal data")
+    sub.add_parser("daemon", help="Run live screen-time background tracker")
+
+    args = parser.parse_args()
+    conn = ensure_db()
+    try:
+        if args.cmd == "daemon":
+            conn.close()
+            return run_daemon()
+        if args.cmd == "sync":
+            res = sync_history(conn)
+            print(json.dumps(res))
+            return 0
+        if args.cmd == "status":
+            res = build_status(conn, args.day)
+            print(json.dumps(res))
+            return 0
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

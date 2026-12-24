@@ -99,13 +99,13 @@ check_assumptions() {
 
   # 5. Required CLI Tools
   local missing_cmds=()
-  for cmd in wpctl brightnessctl powerprofilesctl supergfxctl; do
+  for cmd in wpctl brightnessctl powerprofilesctl supergfxctl python3; do
     if ! command -v "$cmd" >/dev/null 2>&1; then
       missing_cmds+=("$cmd")
     fi
   done
   if [[ ${#missing_cmds[@]} -eq 0 ]]; then
-    pass "Required utilities: wpctl, brightnessctl, powerprofilesctl, supergfxctl"
+    pass "Required utilities: wpctl, brightnessctl, powerprofilesctl, supergfxctl, python3"
   else
     fail "Missing required utilities: ${missing_cmds[*]}"
   fi
@@ -149,7 +149,7 @@ print_assumptions_summary() {
   echo "  - WM/Config: Active Hyprland 0.56.x session + ~/.config/hypr/hyprland.lua requiring hypr.looknfeel"
   echo "  - Display:   eDP-1 at 1920x1080 (60Hz/144Hz)"
   echo "  - Hardware:  hwmon 'asus' + 'asus_custom_fan_curve', /sys/class/leds/asus::kbd_backlight"
-  echo "  - Commands:  omarchy, omarchy-shell, hyprctl, jq, wpctl, brightnessctl, powerprofilesctl, supergfxctl"
+  echo "  - Commands:  omarchy, omarchy-shell, hyprctl, jq, wpctl, brightnessctl, powerprofilesctl, supergfxctl, python3"
   if [[ "$WITH_AUDIO" == true ]]; then
     echo "  - Audio:     PipeWire sink 'alsa_output.pci-0000_05_00.6.analog-stereo' (Realtek ALC256)"
   fi
@@ -208,9 +208,14 @@ for plugin_dir in "$REPO_DIR"/omarchy/plugins/*/; do
   cp -r "$plugin_dir" "$HOME/.config/omarchy/plugins/$plugin_name"
 done
 
-for script in waybar-refresh-rate omarchy-fan-control asus-fan-hardware-helper omarchy-gpu-toggle gpu-toggle omarchy-keyboard-backlight omarchy-window-opacity; do
+for script in waybar-refresh-rate omarchy-fan-control asus-fan-hardware-helper omarchy-gpu-toggle gpu-toggle omarchy-keyboard-backlight omarchy-window-opacity screen-time; do
   install -m 0755 "$REPO_DIR/bin/$script" "$HOME/.local/bin/$script"
 done
+
+mkdir -p "$HOME/.config/systemd/user"
+cp "$REPO_DIR/systemd/user/screen-time.service" "$HOME/.config/systemd/user/"
+systemctl --user daemon-reload || true
+systemctl --user enable --now screen-time.service || true
 
 if [[ -e /dev/dri/amd-igpu ]]; then
   mkdir -p "$HOME/.config/uwsm"
